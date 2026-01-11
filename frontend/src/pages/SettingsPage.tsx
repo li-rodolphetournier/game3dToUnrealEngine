@@ -1,7 +1,11 @@
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useTheme } from '@/components/theme-provider';
+import { Sun, Moon, Monitor } from 'lucide-react';
 
 export default function SettingsPage() {
+  const { theme, setTheme } = useTheme();
+
   return (
     <div className="space-y-8 max-w-2xl">
       {/* Header */}
@@ -10,6 +14,46 @@ export default function SettingsPage() {
         <p className="text-muted-foreground">
           Configurez l'application selon vos besoins
         </p>
+      </div>
+
+      {/* Theme Settings */}
+      <div className="rounded-lg border bg-card p-6 space-y-6">
+        <h2 className="text-lg font-semibold">Apparence</h2>
+        
+        <div className="space-y-4">
+          <div>
+            <label className="text-sm font-medium">Thème</label>
+            <div className="flex gap-2 mt-2">
+              <Button
+                variant={theme === 'light' ? 'default' : 'outline'}
+                size="sm"
+                onClick={() => setTheme('light')}
+                className="flex items-center gap-2"
+              >
+                <Sun className="h-4 w-4" />
+                Clair
+              </Button>
+              <Button
+                variant={theme === 'dark' ? 'default' : 'outline'}
+                size="sm"
+                onClick={() => setTheme('dark')}
+                className="flex items-center gap-2"
+              >
+                <Moon className="h-4 w-4" />
+                Sombre
+              </Button>
+              <Button
+                variant={theme === 'system' ? 'default' : 'outline'}
+                size="sm"
+                onClick={() => setTheme('system')}
+                className="flex items-center gap-2"
+              >
+                <Monitor className="h-4 w-4" />
+                Système
+              </Button>
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* General Settings */}

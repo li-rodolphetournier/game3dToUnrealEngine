@@ -1,0 +1,140 @@
+version: '3.9'
+
+services:
+  # ==========================================================================
+  # Frontend React
+  # ==========================================================================
+  frontend:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.frontend
+    ports:
+      - "3000:3000"
+    environment:
+      - VITE_API_URL=http://localhost:8000
+    volumes:
+      - ../frontend/src:/app/src:ro
+    depends_on:
+      - backend
+    networks:
+      - modelmigrator
+
+  # ==========================================================================
+  # Backend FastAPI
+  # ==========================================================================
+  backend:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.backend
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/modelmigrator
+      - REDIS_URL=redis://redis:6379/0
+      - SECRET_KEY=${SECRET_KEY:-change-me-in-production}
+      - DEBUG=true
+    volumes:
+      - ../backend:/app:ro
+      - uploads:/app/uploads
+      - output:/app/output
+    depends_on:
+      - db
+      - redis
+    networks:
+      - modelmigrator
+
+  # ==========================================================================
+  # Worker Celery
+  # ==========================================================================
+  worker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.backend
+    command: celery -A app.worker worker --loglevel=info
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/modelmigrator
+      - REDIS_URL=redis://redis:6379/0
+    volumes:
+      - ../backend:/app:ro
+      - uploads:/app/uploads
+      - output:/app/output
+      - ai_models:/app/models
+    depends_on:
+      - backend
+      - redis
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    networks:
+      - modelmigrator
+
+  # ==========================================================================
+  # Base de données PostgreSQL
+  # ==========================================================================
+  db:
+    image: postgres:16-alpine
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=modelmigrator
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    networks:
+      - modelmigrator
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ==========================================================================
+  # Redis (cache + queue Celery)
+  # ==========================================================================
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - modelmigrator
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ==========================================================================
+  # Flower (monitoring Celery)
+  # ==========================================================================
+  flower:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.backend
+    command: celery -A app.worker flower --port=5555
+    ports:
+      - "5555:5555"
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      - worker
+    networks:
+      - modelmigrator
+
+networks:
+  modelmigrator:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
+  uploads:
+  output:
+  ai_models:
+

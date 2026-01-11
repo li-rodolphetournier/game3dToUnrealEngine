@@ -1,0 +1,633 @@
+---
+description: Règles Core C++ - Parsing EQ2, traitement 3D, export UE5
+globs: 
+  - core/**/*.cpp
+  - core/**/*.hpp
+  - core/**/*.h
+  - core/**/*.c
+  - core/CMakeLists.txt
+alwaysApply: false
+---
+
+# ⚙️ Règles Core C++
+
+> **Version:** 1.1  
+> **Stack:** C++17+, CMake, pybind11, DirectXTex, Assimp, meshoptimizer, tinygltf
+
+---
+
+## 📁 1. Structure des Fichiers
+
+```
+core/
+├── include/
+│   ├── interfaces/          # IAssetReader, IAssetWriter, IProcessor
+│   ├── types/               # AssetTypes, GeometryTypes, TextureTypes
+│   ├── processors/          # GeometryProcessor, TextureProcessor, MeshOptimizer
+│   ├── exporters/           # UE5Exporter, FBXExporter, GLTFExporter
+│   └── bindings/            # PyBindings.hpp
+├── src/
+│   ├── readers/
+│   │   ├── eq2/             # EQ2Reader, VPKParser, MDLParser, TERParser
+│   │   └── common/          # ArchiveReader, BinaryReader
+│   ├── processors/
+│   ├── exporters/
+│   └── bindings/            # PyBindings.cpp (pybind11)
+├── libs/                    # Dépendances (DirectXTex, assimp, meshoptimizer, tinygltf, etc.)
+├── tests/
+└── CMakeLists.txt
+```
+
+---
+
+## 🔷 2. Conventions C++
+
+### Standard et Compilation
+
+```cmake
+# CMakeLists.txt
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Warnings stricts
+if(MSVC)
+    add_compile_options(/W4 /WX)
+else()
+    add_compile_options(-Wall -Wextra -Wpedantic -Werror)
+endif()
+```
+
+### Nommage
+
+| Type | Convention | Exemple |
+|------|------------|---------|
+| Classes | PascalCase | `GeometryProcessor` |
+| Fonctions | PascalCase | `ProcessMesh()` |
+| Variables | camelCase | `vertexCount` |
+| Membres privés | m_camelCase | `m_vertices` |
+| Constantes | UPPER_SNAKE_CASE | `MAX_VERTICES` |
+| Namespaces | PascalCase | `ModelMigrator` |
+
+### Exemple de Classe
+
+```cpp
+// core/include/processors/GeometryProcessor.hpp
+#pragma once
+
+#include <memory>
+#include <vector>
+#include "types/AssetTypes.hpp"
+
+namespace ModelMigrator {
+
+/**
+ * Processeur de géométrie pour nettoyage et optimisation des meshes.
+ */
+class GeometryProcessor {
+public:
+    GeometryProcessor();
+    ~GeometryProcessor();
+    
+    // Interdit copie, autorise move
+    GeometryProcessor(const GeometryProcessor&) = delete;
+    GeometryProcessor& operator=(const GeometryProcessor&) = delete;
+    GeometryProcessor(GeometryProcessor&&) noexcept = default;
+    GeometryProcessor& operator=(GeometryProcessor&&) noexcept = default;
+    
+    /**
+     * Traite un mesh avec les options spécifiées.
+     * 
+     * @param input Mesh source
+     * @param options Options de traitement
+     * @return Mesh traité
+     * @throws ProcessingError si le traitement échoue
+     */
+    std::unique_ptr<MeshData> Process(
+        const MeshData& input,
+        const GeometryProcessingOptions& options
+    );
+
+private:
+    class Impl;  // Pimpl pattern
+    std::unique_ptr<Impl> m_impl;
+};
+
+} // namespace ModelMigrator
+```
+
+---
+
+## 📦 3. Parsing Binaire
+
+### BinaryReader Helper
+
+```cpp
+// core/src/readers/common/BinaryReader.hpp
+#pragma once
+
+#include <vector>
+#include <string>
+#include <cstdint>
+#include <glm/glm.hpp>
+
+namespace ModelMigrator {
+
+class BinaryReader {
+public:
+    explicit BinaryReader(const std::vector<uint8_t>& data)
+        : m_data(data), m_pos(0) {}
+    
+    // Primitives
+    uint8_t ReadUInt8() { return m_data[m_pos++]; }
+    uint16_t ReadUInt16() { return Read<uint16_t>(); }
+    uint32_t ReadUInt32() { return Read<uint32_t>(); }
+    int32_t ReadInt32() { return Read<int32_t>(); }
+    float ReadFloat() { return Read<float>(); }
+    
+    // Vecteurs
+    glm::vec2 ReadVec2() { 
+        return glm::vec2(ReadFloat(), ReadFloat()); 
+    }
+    glm::vec3 ReadVec3() { 
+        return glm::vec3(ReadFloat(), ReadFloat(), ReadFloat()); 
+    }
+    glm::vec4 ReadVec4() { 
+        return glm::vec4(ReadFloat(), ReadFloat(), ReadFloat(), ReadFloat()); 
+    }
+    glm::mat4 ReadMat4() {
+        glm::mat4 m;
+        for (int i = 0; i < 16; ++i) {
+            m[i / 4][i % 4] = ReadFloat();
+        }
+        return m;
+    }
+    
+    // String
+    std::string ReadString() {
+        uint16_t len = ReadUInt16();
+        std::string str(m_data.begin() + m_pos, m_data.begin() + m_pos + len);
+        m_pos += len;
+        return str;
+    }
+    
+    // Raw bytes
+    void Read(void* dest, size_t size) {
+        std::memcpy(dest, m_data.data() + m_pos, size);
+        m_pos += size;
+    }
+    
+    // Position
+    size_t Position() const { return m_pos; }
+    void Seek(size_t pos) { m_pos = pos; }
+    void Skip(size_t bytes) { m_pos += bytes; }
+    bool Eof() const { return m_pos >= m_data.size(); }
+
+private:
+    template<typename T>
+    T Read() {
+        T value;
+        std::memcpy(&value, m_data.data() + m_pos, sizeof(T));
+        m_pos += sizeof(T);
+        return value;
+    }
+    
+    const std::vector<uint8_t>& m_data;
+    size_t m_pos;
+};
+
+} // namespace ModelMigrator
+```
+
+---
+
+## 🔌 4. Python Bindings (pybind11)
+
+```cpp
+// core/src/bindings/PyBindings.cpp
+#include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
+#include <pybind11/numpy.h>
+
+#include "readers/eq2/EQ2Reader.hpp"
+#include "processors/GeometryProcessor.hpp"
+#include "exporters/UE5Exporter.hpp"
+
+namespace py = pybind11;
+using namespace ModelMigrator;
+
+PYBIND11_MODULE(model_migrator_core, m) {
+    m.doc() = "Model Migrator Core - EQ2 to UE5 conversion";
+    
+    // === Enums ===
+    py::enum_<AssetType>(m, "AssetType")
+        .value("MESH", AssetType::MESH)
+        .value("TEXTURE", AssetType::TEXTURE)
+        .value("SKELETON", AssetType::SKELETON)
+        .value("ANIMATION", AssetType::ANIMATION);
+    
+    py::enum_<ExportMethod>(m, "ExportMethod")
+        .value("DATASMITH", ExportMethod::DATASMITH)
+        .value("FBX", ExportMethod::FBX)
+        .value("GLTF", ExportMethod::GLTF);
+    
+    // === Types ===
+    py::class_<AssetInfo>(m, "AssetInfo")
+        .def_readonly("path", &AssetInfo::path)
+        .def_readonly("name", &AssetInfo::name)
+        .def_readonly("extension", &AssetInfo::extension)
+        .def_readonly("size", &AssetInfo::size)
+        .def_readonly("type", &AssetInfo::type);
+    
+    // === EQ2 Reader ===
+    py::class_<EQ2Reader>(m, "EQ2Reader")
+        .def(py::init<>())
+        .def("get_id", &EQ2Reader::GetId)
+        .def("get_display_name", &EQ2Reader::GetDisplayName)
+        .def("get_supported_extensions", &EQ2Reader::GetSupportedExtensions)
+        .def("can_read", &EQ2Reader::CanRead)
+        .def("open_archive", &EQ2Reader::OpenArchive)
+        .def("list_assets", &EQ2Reader::ListAssets)
+        .def("extract_asset", &EQ2Reader::ExtractAsset)
+        .def("read_mesh", &EQ2Reader::ReadMesh)
+        .def("read_texture", &EQ2Reader::ReadTexture)
+        .def("read_skeleton", &EQ2Reader::ReadSkeleton);
+    
+    // === Geometry Processor ===
+    py::class_<GeometryProcessingOptions>(m, "GeometryProcessingOptions")
+        .def(py::init<>())
+        .def_readwrite("weld_vertices", &GeometryProcessingOptions::weldVertices)
+        .def_readwrite("weld_threshold", &GeometryProcessingOptions::weldThreshold)
+        .def_readwrite("recalculate_normals", &GeometryProcessingOptions::recalculateNormals)
+        .def_readwrite("generate_tangents", &GeometryProcessingOptions::generateTangents);
+    
+    py::class_<GeometryProcessor>(m, "GeometryProcessor")
+        .def(py::init<>())
+        .def("process", &GeometryProcessor::Process);
+    
+    // === UE5 Exporter ===
+    py::class_<UE5ExportOptions>(m, "UE5ExportOptions")
+        .def(py::init<>())
+        .def_readwrite("method", &UE5ExportOptions::method)
+        .def_readwrite("enable_nanite", &UE5ExportOptions::enableNanite)
+        .def_readwrite("content_folder", &UE5ExportOptions::contentFolder);
+    
+    py::class_<UE5Exporter>(m, "UE5Exporter")
+        .def(py::init<>())
+        .def("set_options", &UE5Exporter::SetOptions)
+        .def("export_mesh", &UE5Exporter::ExportMesh)
+        .def("export_texture", &UE5Exporter::ExportTexture);
+    
+    // === Mesh Optimizer (meshoptimizer) ===
+    py::class_<MeshOptimizationOptions>(m, "MeshOptimizationOptions")
+        .def(py::init<>())
+        .def_readwrite("optimize_vertex_cache", &MeshOptimizationOptions::optimizeVertexCache)
+        .def_readwrite("optimize_overdraw", &MeshOptimizationOptions::optimizeOverdraw)
+        .def_readwrite("optimize_vertex_fetch", &MeshOptimizationOptions::optimizeVertexFetch)
+        .def_readwrite("generate_lods", &MeshOptimizationOptions::generateLODs)
+        .def_readwrite("lod_count", &MeshOptimizationOptions::lodCount);
+    
+    py::class_<MeshOptimizer>(m, "MeshOptimizer")
+        .def(py::init<>())
+        .def("optimize", &MeshOptimizer::Optimize)
+        .def("optimize_for_nanite", &MeshOptimizer::OptimizeForNanite)
+        .def("generate_lods", &MeshOptimizer::GenerateLODs)
+        .def("export_to_gltf", &MeshOptimizer::ExportToGLTF);
+}
+```
+
+---
+
+## ⚠️ 5. Gestion des Erreurs
+
+```cpp
+// core/include/exceptions/Exceptions.hpp
+#pragma once
+
+#include <stdexcept>
+#include <string>
+
+namespace ModelMigrator {
+
+class MigratorException : public std::runtime_error {
+public:
+    explicit MigratorException(const std::string& message)
+        : std::runtime_error(message) {}
+};
+
+class ParseError : public MigratorException {
+public:
+    ParseError(const std::string& format, const std::string& details)
+        : MigratorException("Parse error [" + format + "]: " + details) {}
+};
+
+class ExportError : public MigratorException {
+public:
+    explicit ExportError(const std::string& message)
+        : MigratorException("Export error: " + message) {}
+};
+
+class ProcessingError : public MigratorException {
+public:
+    explicit ProcessingError(const std::string& message)
+        : MigratorException("Processing error: " + message) {}
+};
+
+} // namespace ModelMigrator
+```
+
+---
+
+## 🔧 6. Mesh Optimization (meshoptimizer)
+
+### Intégration meshoptimizer
+
+```cmake
+# CMakeLists.txt - Ajout de meshoptimizer
+include(FetchContent)
+FetchContent_Declare(
+    meshoptimizer
+    GIT_REPOSITORY https://github.com/zeux/meshoptimizer
+    GIT_TAG v0.20
+)
+FetchContent_MakeAvailable(meshoptimizer)
+
+target_link_libraries(${PROJECT_NAME} PRIVATE meshoptimizer)
+```
+
+### Usage pour Nanite
+
+```cpp
+// core/src/processors/MeshOptimizer.cpp
+#include "processors/MeshOptimizer.hpp"
+#include <meshoptimizer.h>
+
+namespace ModelMigrator {
+
+void MeshOptimizer::OptimizeForNanite(MeshData& mesh) {
+    for (auto& subMesh : mesh.subMeshes) {
+        // 1. Vertex cache optimization (Tipsify algorithm)
+        meshopt_optimizeVertexCache(
+            subMesh.indices.data(),
+            subMesh.indices.data(),
+            subMesh.indices.size(),
+            subMesh.vertices.size()
+        );
+        
+        // 2. Overdraw optimization
+        meshopt_optimizeOverdraw(
+            subMesh.indices.data(),
+            subMesh.indices.data(),
+            subMesh.indices.size(),
+            reinterpret_cast<const float*>(subMesh.vertices.data()),
+            subMesh.vertices.size(),
+            sizeof(Vertex),
+            1.05f  // threshold
+        );
+        
+        // 3. Vertex fetch optimization
+        std::vector<Vertex> optimizedVertices(subMesh.vertices.size());
+        meshopt_optimizeVertexFetch(
+            optimizedVertices.data(),
+            subMesh.indices.data(),
+            subMesh.indices.size(),
+            subMesh.vertices.data(),
+            subMesh.vertices.size(),
+            sizeof(Vertex)
+        );
+        subMesh.vertices = std::move(optimizedVertices);
+    }
+}
+
+std::vector<MeshData> MeshOptimizer::GenerateLODs(
+    const MeshData& mesh,
+    int lodCount,
+    float reductionRatio
+) {
+    std::vector<MeshData> lods;
+    lods.push_back(mesh);  // LOD0 = original
+    
+    for (int lod = 1; lod < lodCount; ++lod) {
+        MeshData lodMesh = lods.back();
+        
+        for (auto& subMesh : lodMesh.subMeshes) {
+            size_t targetIndexCount = static_cast<size_t>(
+                subMesh.indices.size() * reductionRatio
+            );
+            targetIndexCount = (targetIndexCount / 3) * 3;  // Multiple de 3
+            
+            std::vector<unsigned int> simplifiedIndices(targetIndexCount);
+            float resultError = 0.0f;
+            
+            size_t newIndexCount = meshopt_simplify(
+                simplifiedIndices.data(),
+                subMesh.indices.data(),
+                subMesh.indices.size(),
+                reinterpret_cast<const float*>(subMesh.vertices.data()),
+                subMesh.vertices.size(),
+                sizeof(Vertex),
+                targetIndexCount,
+                0.01f,        // target error
+                0,            // options
+                &resultError
+            );
+            
+            simplifiedIndices.resize(newIndexCount);
+            subMesh.indices = std::move(simplifiedIndices);
+        }
+        
+        lods.push_back(std::move(lodMesh));
+    }
+    
+    return lods;
+}
+
+} // namespace ModelMigrator
+```
+
+---
+
+## 🖼️ 7. Export glTF (tinygltf) pour Preview
+
+```cpp
+// core/src/exporters/GLTFPreviewExporter.cpp
+#define TINYGLTF_IMPLEMENTATION
+#define STB_IMAGE_IMPLEMENTATION
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "tiny_gltf.h"
+
+namespace ModelMigrator {
+
+std::vector<uint8_t> ExportToGLTFBinary(const MeshData& mesh) {
+    tinygltf::Model model;
+    tinygltf::Scene scene;
+    
+    // Buffer pour les données binaires
+    tinygltf::Buffer buffer;
+    std::vector<uint8_t> bufferData;
+    
+    for (size_t i = 0; i < mesh.subMeshes.size(); ++i) {
+        const auto& subMesh = mesh.subMeshes[i];
+        
+        // Créer mesh primitif
+        tinygltf::Mesh gltfMesh;
+        tinygltf::Primitive primitive;
+        primitive.mode = TINYGLTF_MODE_TRIANGLES;
+        
+        // Indices
+        size_t indicesOffset = bufferData.size();
+        size_t indicesSize = subMesh.indices.size() * sizeof(uint32_t);
+        bufferData.resize(bufferData.size() + indicesSize);
+        std::memcpy(bufferData.data() + indicesOffset, 
+                    subMesh.indices.data(), indicesSize);
+        
+        // Positions
+        size_t posOffset = bufferData.size();
+        size_t posSize = subMesh.vertices.size() * sizeof(glm::vec3);
+        bufferData.resize(bufferData.size() + posSize);
+        for (size_t v = 0; v < subMesh.vertices.size(); ++v) {
+            std::memcpy(bufferData.data() + posOffset + v * sizeof(glm::vec3),
+                        &subMesh.vertices[v].position, sizeof(glm::vec3));
+        }
+        
+        // Ajouter accessors et buffer views...
+        // (code complet dans l'implémentation)
+        
+        gltfMesh.primitives.push_back(primitive);
+        model.meshes.push_back(gltfMesh);
+    }
+    
+    buffer.data = bufferData;
+    model.buffers.push_back(buffer);
+    model.scenes.push_back(scene);
+    model.defaultScene = 0;
+    
+    // Export binaire GLB
+    tinygltf::TinyGLTF gltf;
+    std::string output;
+    gltf.WriteGltfSceneToFile(&model, output, true, true, true, true);
+    
+    return std::vector<uint8_t>(output.begin(), output.end());
+}
+
+} // namespace ModelMigrator
+```
+
+---
+
+## 🧮 9. Mathématiques 3D (GLM)
+
+```cpp
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
+
+// Conversion coordonnées EQ2 → UE5
+glm::mat4 GetCoordinateConversionMatrix() {
+    // Rotation -90° autour de X (Y-up → Z-up)
+    return glm::rotate(
+        glm::mat4(1.0f),
+        glm::radians(-90.0f),
+        glm::vec3(1.0f, 0.0f, 0.0f)
+    );
+}
+
+// Calcul de normale d'un triangle
+glm::vec3 CalculateNormal(
+    const glm::vec3& v0,
+    const glm::vec3& v1,
+    const glm::vec3& v2
+) {
+    glm::vec3 edge1 = v1 - v0;
+    glm::vec3 edge2 = v2 - v0;
+    return glm::normalize(glm::cross(edge1, edge2));
+}
+
+// Calcul de tangente (Mikktspace simplifié)
+glm::vec4 CalculateTangent(
+    const glm::vec3& v0, const glm::vec3& v1, const glm::vec3& v2,
+    const glm::vec2& uv0, const glm::vec2& uv1, const glm::vec2& uv2
+) {
+    glm::vec3 edge1 = v1 - v0;
+    glm::vec3 edge2 = v2 - v0;
+    glm::vec2 deltaUV1 = uv1 - uv0;
+    glm::vec2 deltaUV2 = uv2 - uv0;
+    
+    float f = 1.0f / (deltaUV1.x * deltaUV2.y - deltaUV2.x * deltaUV1.y);
+    
+    glm::vec3 tangent;
+    tangent.x = f * (deltaUV2.y * edge1.x - deltaUV1.y * edge2.x);
+    tangent.y = f * (deltaUV2.y * edge1.y - deltaUV1.y * edge2.y);
+    tangent.z = f * (deltaUV2.y * edge1.z - deltaUV1.y * edge2.z);
+    tangent = glm::normalize(tangent);
+    
+    // Handedness
+    glm::vec3 bitangent;
+    bitangent.x = f * (-deltaUV2.x * edge1.x + deltaUV1.x * edge2.x);
+    bitangent.y = f * (-deltaUV2.x * edge1.y + deltaUV1.x * edge2.y);
+    bitangent.z = f * (-deltaUV2.x * edge1.z + deltaUV1.x * edge2.z);
+    
+    glm::vec3 normal = CalculateNormal(v0, v1, v2);
+    float handedness = (glm::dot(glm::cross(normal, tangent), bitangent) < 0.0f) ? -1.0f : 1.0f;
+    
+    return glm::vec4(tangent, handedness);
+}
+```
+
+---
+
+## 🧪 10. Tests (Google Test)
+
+```cpp
+// core/tests/test_eq2_reader.cpp
+#include <gtest/gtest.h>
+#include "readers/eq2/EQ2Reader.hpp"
+
+using namespace ModelMigrator;
+
+class EQ2ReaderTest : public ::testing::Test {
+protected:
+    EQ2Reader reader;
+    
+    void SetUp() override {
+        // Setup code
+    }
+};
+
+TEST_F(EQ2ReaderTest, ShouldDetectVPKFiles) {
+    EXPECT_TRUE(reader.CanRead("test.vpk"));
+    EXPECT_TRUE(reader.CanRead("test.VPK"));
+    EXPECT_FALSE(reader.CanRead("test.zip"));
+}
+
+TEST_F(EQ2ReaderTest, ShouldReturnCorrectExtensions) {
+    auto exts = reader.GetSupportedExtensions();
+    EXPECT_NE(std::find(exts.begin(), exts.end(), ".vpk"), exts.end());
+    EXPECT_NE(std::find(exts.begin(), exts.end(), ".pfs"), exts.end());
+}
+
+TEST_F(EQ2ReaderTest, ShouldOpenValidArchive) {
+    auto archive = reader.OpenArchive("testdata/sample.vpk");
+    ASSERT_NE(archive, nullptr);
+    EXPECT_GT(archive->fileCount, 0);
+}
+
+TEST_F(EQ2ReaderTest, ShouldListAssets) {
+    auto archive = reader.OpenArchive("testdata/sample.vpk");
+    auto assets = reader.ListAssets(*archive);
+    EXPECT_GT(assets.size(), 0);
+}
+```
+
+---
+
+## ✅ Checklist C++
+
+- [ ] Namespace `ModelMigrator` utilisé
+- [ ] Headers avec `#pragma once`
+- [ ] RAII et smart pointers
+- [ ] Pas de `new`/`delete` manuels
+- [ ] Gestion exceptions appropriée
+- [ ] Documentation Doxygen
+- [ ] Tests Google Test
+- [ ] Bindings pybind11 exportés
+- [ ] Compilation sans warnings (-Wall -Werror)

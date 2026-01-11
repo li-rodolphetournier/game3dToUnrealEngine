@@ -1,0 +1,327 @@
+---
+description: Règles Qualité de Code - Conventions, documentation, patterns
+globs: 
+alwaysApply: false
+---
+
+# ✨ Règles Qualité de Code
+
+> **Version:** 1.0  
+> **Principe:** Code propre, lisible et maintenable
+
+---
+
+## 🎯 Principes Fondamentaux
+
+```yaml
+priorités:
+  1. Lisibilité - Le code est lu plus souvent qu'écrit
+  2. Simplicité - La solution la plus simple qui fonctionne
+  3. Maintenabilité - Faciliter les modifications futures
+  4. Testabilité - Code facile à tester
+
+philosophie:
+  - Code explicite plutôt qu'implicite
+  - Fail fast et fail loud
+  - DRY (Don't Repeat Yourself)
+  - KISS (Keep It Simple, Stupid)
+  - YAGNI (You Ain't Gonna Need It)
+```
+
+---
+
+## 📝 1. Conventions de Nommage
+
+### Frontend (TypeScript/React)
+
+| Type | Convention | Exemple |
+|------|------------|---------|
+| Composants | PascalCase | `ExportWizard.tsx` |
+| Hooks | camelCase avec `use` | `useExport.ts` |
+| Utilitaires | camelCase | `formatDate.ts` |
+| Types/Interfaces | PascalCase | `ExportConfig` |
+| Constantes | UPPER_SNAKE_CASE | `API_BASE_URL` |
+| Variables | camelCase | `selectedModels` |
+| Booléens | Préfixe is/has/should/can | `isLoading`, `hasError` |
+
+### Backend (Python)
+
+| Type | Convention | Exemple |
+|------|------------|---------|
+| Modules | snake_case | `export_service.py` |
+| Classes | PascalCase | `ExportService` |
+| Fonctions | snake_case | `get_user_exports` |
+| Variables | snake_case | `selected_models` |
+| Constantes | UPPER_SNAKE_CASE | `MAX_EXPORT_SIZE` |
+| Booléens | Préfixe is_/has_/should_ | `is_active` |
+
+---
+
+## 📐 2. Structure du Code
+
+### Ordre des Éléments (TypeScript)
+
+```typescript
+// 1. Imports (groupés)
+import React, { useState } from 'react';          // React
+import { useQuery } from '@tanstack/react-query'; // Libs externes
+import { Button } from '@/components/ui/button';  // Composants internes
+import { ExportService } from '@/services';       // Services
+import type { ExportConfig } from '@/types';      // Types
+
+// 2. Types/Interfaces locales
+interface Props {
+  modelId: number;
+}
+
+// 3. Constantes
+const DEFAULT_FORMAT = 'json';
+
+// 4. Composant
+export const ExportButton: React.FC<Props> = ({ modelId }) => {
+  // 5. Hooks d'abord
+  const [isLoading, setIsLoading] = useState(false);
+  
+  // 6. Handlers/Callbacks
+  const handleClick = () => { /* ... */ };
+  
+  // 7. Effets
+  useEffect(() => { /* ... */ }, []);
+  
+  // 8. Rendu
+  return <Button onClick={handleClick}>Export</Button>;
+};
+```
+
+### Ordre des Éléments (Python)
+
+```python
+# 1. Imports standard library
+from typing import List, Optional
+from datetime import datetime
+
+# 2. Imports third-party
+from fastapi import APIRouter, Depends
+from sqlalchemy.ext.asyncio import AsyncSession
+
+# 3. Imports locaux
+from app.models import ExportJob
+from app.services import ExportService
+
+# 4. Constantes
+MAX_EXPORT_SIZE = 100 * 1024 * 1024  # 100MB
+
+# 5. Classes/Fonctions
+class ExportHandler:
+    """Handler pour les exports."""
+    
+    def __init__(self, db: AsyncSession):
+        self.db = db
+```
+
+---
+
+## 📖 3. Documentation
+
+### TypeScript - JSDoc
+
+```typescript
+/**
+ * Exporte les modèles sélectionnés.
+ * 
+ * @param modelIds - IDs des modèles à exporter
+ * @param format - Format de sortie (json, yaml, xml)
+ * @returns Promise avec le résultat de l'export
+ * @throws {ApiError} Si l'export échoue
+ * 
+ * @example
+ * const result = await exportModels([1, 2, 3], 'json');
+ */
+export async function exportModels(
+  modelIds: number[],
+  format: ExportFormat,
+): Promise<ExportResult> {
+  // ...
+}
+```
+
+### Python - Docstrings Google Style
+
+```python
+def export_models(
+    model_ids: List[int],
+    format: ExportFormat,
+) -> ExportResult:
+    """
+    Exporte les modèles sélectionnés.
+    
+    Cette fonction orchestre l'export complet en validant
+    les modèles, générant les fichiers et stockant le résultat.
+    
+    Args:
+        model_ids: Liste des IDs de modèles à exporter
+        format: Format de sortie (json, yaml, xml)
+    
+    Returns:
+        ExportResult contenant le chemin du fichier
+    
+    Raises:
+        ModelNotFoundError: Si un modèle n'existe pas
+        ExportError: Si l'export échoue
+    
+    Examples:
+        >>> result = export_models([1, 2, 3], 'json')
+        >>> print(result.file_path)
+        '/exports/export_123.json'
+    """
+    pass
+```
+
+---
+
+## 🔄 4. Patterns Recommandés
+
+### Early Return
+
+```typescript
+// ❌ Mauvais - Nesting profond
+function processExport(data) {
+  if (data) {
+    if (data.models.length > 0) {
+      if (data.format) {
+        // Logique ici
+      }
+    }
+  }
+}
+
+// ✅ Bon - Early return
+function processExport(data) {
+  if (!data) return;
+  if (data.models.length === 0) return;
+  if (!data.format) return;
+  
+  // Logique ici
+}
+```
+
+### Destructuring
+
+```typescript
+// ❌ Mauvais
+const name = user.name;
+const email = user.email;
+const role = user.role;
+
+// ✅ Bon
+const { name, email, role } = user;
+```
+
+### Optional Chaining
+
+```typescript
+// ❌ Mauvais
+const city = user && user.address && user.address.city;
+
+// ✅ Bon
+const city = user?.address?.city;
+```
+
+---
+
+## 🚫 5. Anti-Patterns à Éviter
+
+### Code Mort
+
+```typescript
+// ❌ Mauvais - Code commenté
+// function oldFunction() {
+//   // Ancien code
+// }
+
+// ✅ Bon - Supprimer le code mort (Git garde l'historique)
+```
+
+### Magic Numbers
+
+```typescript
+// ❌ Mauvais
+if (retries > 3) { /* ... */ }
+
+// ✅ Bon
+const MAX_RETRIES = 3;
+if (retries > MAX_RETRIES) { /* ... */ }
+```
+
+### Fonctions Trop Longues
+
+```typescript
+// ❌ Mauvais - 100+ lignes dans une fonction
+
+// ✅ Bon - Découper en sous-fonctions
+async function processExport(data) {
+  const validated = validateData(data);
+  const prepared = prepareExport(validated);
+  const result = await executeExport(prepared);
+  return formatResult(result);
+}
+```
+
+---
+
+## 🔧 6. Linting et Formatage
+
+### ESLint (Frontend)
+
+```javascript
+// .eslintrc.js
+module.exports = {
+  extends: [
+    'eslint:recommended',
+    'plugin:@typescript-eslint/recommended',
+    'plugin:react/recommended',
+    'plugin:react-hooks/recommended',
+  ],
+  rules: {
+    'no-console': 'warn',
+    'no-unused-vars': 'off',
+    '@typescript-eslint/no-unused-vars': 'error',
+    '@typescript-eslint/explicit-function-return-type': 'warn',
+    'react-hooks/exhaustive-deps': 'error',
+  },
+};
+```
+
+### Ruff (Backend Python)
+
+```toml
+# pyproject.toml
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+
+[tool.ruff.lint]
+select = [
+  "E",   # pycodestyle errors
+  "W",   # pycodestyle warnings
+  "F",   # Pyflakes
+  "I",   # isort
+  "B",   # flake8-bugbear
+  "C4",  # flake8-comprehensions
+]
+```
+
+---
+
+## ✅ Checklist Qualité
+
+- [ ] Noms explicites et descriptifs
+- [ ] Pas de code commenté/mort
+- [ ] Pas de magic numbers
+- [ ] Fonctions < 50 lignes
+- [ ] Fichiers < 500 lignes
+- [ ] Documentation pour code complexe
+- [ ] Pas de `any` en TypeScript
+- [ ] Pas de `# type: ignore` en Python
+- [ ] Linting sans erreurs
+- [ ] Formatage automatique appliqué

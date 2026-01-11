@@ -1,0 +1,310 @@
+---
+description: Architecture Globale - Structure projet, couches, flux de données
+globs: 
+alwaysApply: false
+---
+
+# 🏗️ Architecture Globale
+
+> **Version:** 1.0  
+> **Pattern:** Clean Architecture + Feature-based
+
+---
+
+## 📐 Vue d'Ensemble
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                        CLIENT                                │
+│                  (Web / Mobile / Desktop)                    │
+└─────────────────────────────┬───────────────────────────────┘
+                              │ HTTPS
+                              ▼
+┌─────────────────────────────────────────────────────────────┐
+│                    FRONTEND (React)                          │
+│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐          │
+│  │   Features  │  │   Stores    │  │  Components │          │
+│  │  (métier)   │  │  (Zustand)  │  │  (UI)       │          │
+│  └─────────────┘  └─────────────┘  └─────────────┘          │
+└─────────────────────────────┬───────────────────────────────┘
+                              │ REST API (JSON)
+                              ▼
+┌─────────────────────────────────────────────────────────────┐
+│                    BACKEND (FastAPI)                         │
+│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐          │
+│  │  Endpoints  │──│  Services   │──│ Repositories│          │
+│  │  (API v1)   │  │  (métier)   │  │  (données)  │          │
+│  └─────────────┘  └─────────────┘  └─────────────┘          │
+└────────┬────────────────────┬────────────────────┬──────────┘
+         │                    │                    │
+         ▼                    ▼                    ▼
+┌─────────────┐       ┌─────────────┐      ┌─────────────┐
+│ PostgreSQL  │       │    Redis    │      │  MinIO/S3   │
+│  (données)  │       │(cache/queue)│      │ (fichiers)  │
+└─────────────┘       └─────────────┘      └─────────────┘
+```
+
+---
+
+## 📁 Structure des Dossiers
+
+### Projet Complet
+
+```
+project/
+├── frontend/
+│   ├── src/
+│   │   ├── components/        # Composants UI réutilisables
+│   │   │   ├── ui/            # shadcn/ui
+│   │   │   ├── layout/        # Header, Sidebar, Layout
+│   │   │   └── shared/        # Composants partagés
+│   │   ├── features/          # Features métier
+│   │   │   ├── models/
+│   │   │   ├── export/
+│   │   │   └── restore/
+│   │   ├── lib/               # Utilitaires
+│   │   │   ├── api/
+│   │   │   └── utils/
+│   │   ├── stores/            # Zustand stores
+│   │   └── types/             # Types globaux
+│   ├── e2e/                   # Tests Playwright
+│   └── package.json
+│
+├── backend/
+│   ├── app/
+│   │   ├── api/v1/            # Endpoints REST
+│   │   ├── core/              # Config, security
+│   │   ├── models/            # SQLAlchemy models
+│   │   ├── schemas/           # Pydantic schemas
+│   │   ├── services/          # Logique métier
+│   │   ├── repositories/      # Accès données
+│   │   ├── tasks/             # Celery tasks
+│   │   └── utils/             # Helpers
+│   ├── alembic/               # Migrations
+│   ├── tests/                 # Tests pytest
+│   └── pyproject.toml
+│
+├── docker/
+│   ├── docker-compose.yml
+│   ├── Dockerfile.frontend
+│   └── Dockerfile.backend
+│
+└── docs/                      # Documentation
+```
+
+---
+
+## 🔄 Flux de Données
+
+### Pattern Unidirectionnel
+
+```
+┌──────────────────────────────────────────────────────────┐
+│                        FRONTEND                           │
+│                                                           │
+│   Action ──► Store ──► Component ──► API Call            │
+│      ▲                                   │                │
+│      │                                   ▼                │
+│      └──────────────────────────── Response              │
+└──────────────────────────────────────────────────────────┘
+```
+
+### Communication API
+
+```typescript
+// Service Frontend
+export const exportService = {
+  // GET /api/v1/exports
+  getAll: async (): Promise<Export[]> => {
+    const { data } = await apiClient.get('/exports');
+    return data;
+  },
+  
+  // POST /api/v1/exports
+  create: async (payload: ExportCreate): Promise<Export> => {
+    const { data } = await apiClient.post('/exports', payload);
+    return data;
+  },
+};
+```
+
+---
+
+## 🧩 Couches Applicatives
+
+### 1. Présentation (Frontend)
+
+```
+Components → Hooks → Services → API
+```
+
+- **Components** : Rendu UI, gestion événements
+- **Hooks** : Logique réactive, état local
+- **Services** : Appels API, transformation données
+
+### 2. API (Backend)
+
+```
+Endpoints → Services → Repositories → Models
+```
+
+- **Endpoints** : Validation HTTP, routing
+- **Services** : Logique métier, orchestration
+- **Repositories** : Accès données, queries
+- **Models** : Représentation DB
+
+### 3. Infrastructure
+
+```
+Database ← Repository
+Cache ← Service
+Storage ← Service
+Queue ← Task
+```
+
+---
+
+## 🔀 Patterns d'Architecture
+
+### Separation of Concerns
+
+```python
+# ❌ Mauvais - Tout dans l'endpoint
+@router.post("/exports")
+async def create_export(data: ExportCreate, db: AsyncSession):
+    # Validation, logique métier, accès DB mélangés
+    models = await db.execute(select(Model).where(...))
+    export = ExportJob(...)
+    db.add(export)
+    # Envoi email, génération fichier...
+
+# ✅ Bon - Délégation au service
+@router.post("/exports")
+async def create_export(
+    data: ExportCreate,
+    db: AsyncSession = Depends(get_db),
+):
+    service = ExportService(db)
+    return await service.create_export(data)
+```
+
+### Dependency Injection
+
+```python
+# FastAPI Depends
+async def get_export_service(
+    db: AsyncSession = Depends(get_db),
+) -> ExportService:
+    return ExportService(db)
+
+@router.get("/exports")
+async def list_exports(
+    service: ExportService = Depends(get_export_service),
+):
+    return await service.get_all()
+```
+
+### Repository Pattern
+
+```python
+class ExportRepository:
+    """Repository pour les exports."""
+    
+    def __init__(self, db: AsyncSession):
+        self.db = db
+    
+    async def find_by_user(self, user_id: int) -> List[ExportJob]:
+        query = select(ExportJob).where(ExportJob.user_id == user_id)
+        result = await self.db.execute(query)
+        return list(result.scalars().all())
+    
+    async def create(self, export: ExportJob) -> ExportJob:
+        self.db.add(export)
+        await self.db.commit()
+        return export
+```
+
+---
+
+## 📡 Communication Asynchrone
+
+### Tâches Background (Celery)
+
+```
+┌─────────┐    ┌─────────┐    ┌─────────┐    ┌─────────┐
+│ Endpoint│───►│  Redis  │───►│ Worker  │───►│ Storage │
+│ (créer) │    │ (queue) │    │ (Celery)│    │ (MinIO) │
+└─────────┘    └─────────┘    └─────────┘    └─────────┘
+                                   │
+                                   ▼
+                              ┌─────────┐
+                              │   DB    │
+                              │(status) │
+                              └─────────┘
+```
+
+### Polling du Statut
+
+```typescript
+// Frontend - Polling avec React Query
+const { data: exportJob } = useQuery({
+  queryKey: ['export', jobId],
+  queryFn: () => exportService.getById(jobId),
+  refetchInterval: (data) => 
+    data?.status === 'completed' ? false : 2000,
+});
+```
+
+---
+
+## 🔒 Sécurité par Couche
+
+| Couche | Responsabilité |
+|--------|----------------|
+| Frontend | Validation UX, sanitization affichage |
+| API Gateway | Rate limiting, CORS |
+| Endpoints | Auth, validation Pydantic |
+| Services | Autorisation, règles métier |
+| Repository | Filtrage par tenant/user |
+| Database | Contraintes, encryption |
+
+---
+
+## 📦 Modules et Dépendances
+
+### Règle de Dépendance
+
+```
+Outer layers → Inner layers (jamais l'inverse)
+
+UI → Application → Domain → Infrastructure
+              ↓
+         Interfaces
+```
+
+### Import Rules
+
+```typescript
+// ✅ OK - Feature importe depuis lib
+import { apiClient } from '@/lib/api';
+
+// ✅ OK - Feature importe composant UI
+import { Button } from '@/components/ui/button';
+
+// ❌ INTERDIT - UI ne doit pas importer une feature
+// Dans components/ui/button.tsx:
+// import { useExport } from '@/features/export';
+```
+
+---
+
+## ✅ Checklist Architecture
+
+- [ ] Séparation claire Frontend/Backend
+- [ ] Couches applicatives respectées
+- [ ] Pas de logique métier dans les endpoints
+- [ ] Repository pour accès données
+- [ ] Services pour orchestration
+- [ ] Tâches longues en async (Celery)
+- [ ] Dépendances unidirectionnelles
+- [ ] Configuration externalisée

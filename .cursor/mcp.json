@@ -1,0 +1,19 @@
+{
+    "mcpServers": {
+      "sequential-thinking": {
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-sequential-thinking"]
+      },
+      "context7": {
+        "command": "npx",
+        "args": ["-y", "@upstash/context7-mcp"],
+        "env": {
+          "API_KEY": "ctx7sk-ba995f12-9dd5-4989-8967-e895d03f6deb"
+        }
+      },
+      "code-quality": {
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-code-quality"]
+      }
+    }
+  }

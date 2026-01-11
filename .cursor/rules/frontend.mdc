@@ -1,0 +1,600 @@
+---
+description: Règles Frontend React/TypeScript/Three.js pour l'interface utilisateur
+globs: 
+  - frontend/**/*.tsx
+  - frontend/**/*.ts
+  - frontend/**/*.jsx
+  - frontend/**/*.js
+  - frontend/**/*.css
+alwaysApply: false
+---
+
+# 🎨 Règles Frontend - React + TypeScript + Vite
+
+> **Version:** 1.1  
+> **Stack:** React 18+, TypeScript 5+, Vite, TailwindCSS, shadcn/ui, Three.js, @react-three/fiber
+
+---
+
+## 📁 1. Structure des Fichiers
+
+### Principe : Feature-based Architecture
+
+```
+features/
+└── export/
+    ├── components/
+    │   ├── ExportWizard.tsx       # Composant principal
+    │   ├── FormatSelector.tsx      # Sous-composant
+    │   └── ExportHistory.tsx       # Liste historique
+    ├── hooks/
+    │   ├── useExport.ts            # Hook métier
+    │   └── useExportPolling.ts     # Hook technique
+    ├── services/
+    │   └── exportService.ts        # Logique métier
+    ├── types/
+    │   └── export.types.ts         # Types spécifiques
+    └── index.ts                    # Exports publics
+```
+
+### Organisation des Dossiers
+
+| Dossier | Contenu |
+|---------|---------|
+| `features/` | Un dossier par feature majeure (models, export, restore) |
+| `components/ui/` | Composants réutilisables shadcn/ui |
+| `components/layout/` | Header, Sidebar, Layout |
+| `components/shared/` | Composants partagés entre features |
+| `lib/api/` | Client API et configuration Axios |
+| `lib/utils/` | Fonctions utilitaires pures |
+| `lib/constants/` | Constantes globales |
+| `stores/` | State management Zustand |
+| `types/` | Types TypeScript globaux |
+
+---
+
+## 🔷 2. Conventions TypeScript
+
+### Règles de Typage
+
+- ✅ TOUJOURS typer les props des composants avec `interface`
+- ✅ Utiliser `type` pour les unions et intersections
+- ✅ Utiliser `interface` pour les objets et classes
+- ❌ Éviter `any` - utiliser `unknown` si nécessaire
+- ✅ Typer le retour des fonctions explicitement
+
+### Exemples
+
+```typescript
+// ✅ BON - Interface pour les props
+interface ExportWizardProps {
+  selectedModels: number[];
+  onComplete: () => void;
+  onError?: (error: Error) => void;
+}
+
+export const ExportWizard: React.FC<ExportWizardProps> = ({
+  selectedModels,
+  onComplete,
+  onError,
+}) => {
+  // Implementation
+};
+
+// ✅ BON - Type pour les unions
+type ExportFormat = 'json' | 'yaml' | 'xml';
+type ExportStatus = 'pending' | 'processing' | 'completed' | 'failed';
+
+// ✅ BON - Types génériques pour réutilisation
+type ApiResponse<T> = {
+  data: T;
+  status: number;
+  message: string;
+};
+
+type PaginatedResponse<T> = {
+  items: T[];
+  total: number;
+  page: number;
+  pageSize: number;
+};
+```
+
+---
+
+## ⚛️ 3. Composants React
+
+### Style : Functional Components uniquement
+
+### Structure d'un Composant
+
+```typescript
+// 1. IMPORTS
+import React, { useState, useEffect, useCallback } from 'react';
+import { useMutation } from '@tanstack/react-query';
+import { Button } from '@/components/ui/button';
+import { ExportService } from '@/features/export/services';
+
+// 2. TYPES
+interface ExportButtonProps {
+  modelId: number;
+  onSuccess?: () => void;
+}
+
+// 3. CONSTANTES
+const EXPORT_TIMEOUT = 30000;
+const DEFAULT_FORMAT = 'json';
+
+// 4. COMPOSANT
+export const ExportButton: React.FC<ExportButtonProps> = ({
+  modelId,
+  onSuccess,
+}) => {
+  // 5. HOOKS
+  const [isLoading, setIsLoading] = useState(false);
+  
+  const exportMutation = useMutation({
+    mutationFn: ExportService.exportModel,
+    onSuccess: () => {
+      onSuccess?.();
+    },
+  });
+  
+  // 6. HANDLERS
+  const handleExport = useCallback(() => {
+    setIsLoading(true);
+    exportMutation.mutate({ modelId, format: DEFAULT_FORMAT });
+  }, [modelId, exportMutation]);
+  
+  // 7. EFFETS
+  useEffect(() => {
+    if (exportMutation.isSuccess || exportMutation.isError) {
+      setIsLoading(false);
+    }
+  }, [exportMutation.isSuccess, exportMutation.isError]);
+  
+  // 8. RENDU
+  return (
+    <Button
+      onClick={handleExport}
+      disabled={isLoading}
+      variant="primary"
+    >
+      {isLoading ? 'Export en cours...' : 'Exporter'}
+    </Button>
+  );
+};
+```
+
+### Règles des Hooks
+
+| Hook | Règles |
+|------|--------|
+| `useState` | Nommer `[value, setValue]`, grouper états liés |
+| `useEffect` | Toujours spécifier dépendances, nettoyer avec return |
+| `useCallback` | Fonctions passées en props ou dépendances |
+| `useMemo` | Calculs coûteux uniquement |
+
+---
+
+## 🗃️ 4. Gestion d'État
+
+### Stratégie
+
+| Type | Solution |
+|------|----------|
+| Local | `useState`, `useReducer` |
+| Global | Zustand |
+| Server | React Query |
+
+### Zustand Store
+
+```typescript
+// stores/exportStore.ts
+import { create } from 'zustand';
+import { devtools, persist } from 'zustand/middleware';
+
+interface ExportState {
+  selectedModels: number[];
+  exportHistory: ExportJob[];
+  addModel: (id: number) => void;
+  removeModel: (id: number) => void;
+  clearSelection: () => void;
+}
+
+export const useExportStore = create<ExportState>()(
+  devtools(
+    persist(
+      (set) => ({
+        selectedModels: [],
+        exportHistory: [],
+        
+        addModel: (id) =>
+          set((state) => ({
+            selectedModels: [...state.selectedModels, id],
+          })),
+        
+        removeModel: (id) =>
+          set((state) => ({
+            selectedModels: state.selectedModels.filter((m) => m !== id),
+          })),
+        
+        clearSelection: () =>
+          set({ selectedModels: [] }),
+      }),
+      { name: 'export-storage' }
+    )
+  )
+);
+```
+
+### React Query
+
+```typescript
+// hooks/useModels.ts
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+
+export const useModels = () => {
+  return useQuery({
+    queryKey: ['models'],
+    queryFn: modelService.getAll,
+    staleTime: 10 * 60 * 1000, // 10 minutes
+  });
+};
+
+export const useCreateModel = () => {
+  const queryClient = useQueryClient();
+  
+  return useMutation({
+    mutationFn: modelService.create,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['models'] });
+    },
+  });
+};
+```
+
+---
+
+## 🎨 5. Styling
+
+### Approche : TailwindCSS + shadcn/ui
+
+### Conventions
+
+- ✅ Classes Tailwind uniquement
+- ❌ Pas de CSS inline `style={{}}`
+- ❌ Pas de fichiers CSS custom (sauf `globals.css`)
+- ✅ Utiliser `cn()` pour classes conditionnelles
+
+### Responsive Design
+
+Mobile first : `sm:`, `md:`, `lg:`, `xl:`, `2xl:`
+
+### Exemple
+
+```typescript
+import { cn } from '@/lib/utils';
+
+interface CardProps {
+  variant?: 'default' | 'destructive';
+  className?: string;
+}
+
+export const Card: React.FC<CardProps> = ({
+  variant = 'default',
+  className,
+  children,
+}) => {
+  return (
+    <div
+      className={cn(
+        'rounded-lg border p-6 shadow-sm',
+        variant === 'default' && 'bg-card text-card-foreground',
+        variant === 'destructive' && 'border-destructive bg-destructive/10',
+        className
+      )}
+    >
+      {children}
+    </div>
+  );
+};
+```
+
+---
+
+## 📋 6. Formulaires
+
+### Stack : React Hook Form + Zod
+
+```typescript
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { z } from 'zod';
+
+// Schéma de validation
+const exportSchema = z.object({
+  format: z.enum(['json', 'yaml', 'xml']),
+  includeMetadata: z.boolean().default(true),
+  models: z.array(z.number()).min(1, 'Sélectionner au moins un modèle'),
+});
+
+type ExportFormData = z.infer<typeof exportSchema>;
+
+export const ExportForm: React.FC = () => {
+  const {
+    register,
+    handleSubmit,
+    formState: { errors, isSubmitting },
+    watch,
+  } = useForm<ExportFormData>({
+    resolver: zodResolver(exportSchema),
+    defaultValues: {
+      format: 'json',
+      includeMetadata: true,
+    },
+  });
+  
+  const onSubmit = async (data: ExportFormData) => {
+    await exportService.create(data);
+  };
+  
+  return (
+    <form onSubmit={handleSubmit(onSubmit)}>
+      {/* Champs du formulaire */}
+    </form>
+  );
+};
+```
+
+---
+
+## ⚠️ 7. Gestion d'Erreurs
+
+### Error Boundaries
+
+```typescript
+// components/ErrorBoundary.tsx
+import React, { Component, ErrorInfo, ReactNode } from 'react';
+
+interface Props {
+  children: ReactNode;
+  fallback?: ReactNode;
+}
+
+interface State {
+  hasError: boolean;
+  error?: Error;
+}
+
+export class ErrorBoundary extends Component<Props, State> {
+  state: State = { hasError: false };
+  
+  static getDerivedStateFromError(error: Error): State {
+    return { hasError: true, error };
+  }
+  
+  componentDidCatch(error: Error, errorInfo: ErrorInfo) {
+    console.error('ErrorBoundary caught:', error, errorInfo);
+  }
+  
+  render() {
+    if (this.state.hasError) {
+      return this.props.fallback || (
+        <div className="p-4 bg-destructive/10 border border-destructive rounded">
+          <h2>Une erreur est survenue</h2>
+          <p>{this.state.error?.message}</p>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+```
+
+---
+
+## ⚡ 8. Performance
+
+### Règles
+
+- ✅ Lazy load des routes avec `React.lazy()`
+- ✅ Virtualisation pour grandes listes (`react-window`)
+- ✅ `React.memo` pour composants lourds
+- ✅ Code splitting par route et feature
+
+### Lazy Loading
+
+```typescript
+import { lazy, Suspense } from 'react';
+import { BrowserRouter, Routes, Route } from 'react-router-dom';
+
+const ModelsPage = lazy(() => import('@/features/models/pages/ModelsPage'));
+const ExportPage = lazy(() => import('@/features/export/pages/ExportPage'));
+
+export const App = () => {
+  return (
+    <BrowserRouter>
+      <Suspense fallback={<LoadingSpinner />}>
+        <Routes>
+          <Route path="/models" element={<ModelsPage />} />
+          <Route path="/export" element={<ExportPage />} />
+        </Routes>
+      </Suspense>
+    </BrowserRouter>
+  );
+};
+```
+
+---
+
+## ♿ 9. Accessibilité
+
+### Principes
+
+- ✅ Éléments interactifs accessibles au clavier
+- ✅ Labels sémantiques
+- ✅ Ratio de contraste WCAG AA minimum
+- ✅ Support lecteurs d'écran (ARIA labels)
+
+```typescript
+// Bouton accessible
+<button
+  onClick={handleClick}
+  aria-label="Exporter le modèle"
+  aria-disabled={isDisabled}
+  disabled={isDisabled}
+>
+  <ExportIcon aria-hidden="true" />
+  <span>Exporter</span>
+</button>
+```
+
+---
+
+## 📝 10. Conventions de Nommage
+
+| Type | Convention | Exemple |
+|------|------------|---------|
+| Composants | PascalCase.tsx | `ExportWizard.tsx` |
+| Hooks | camelCase.ts | `useExport.ts` |
+| Utils | camelCase.ts | `formatDate.ts` |
+| Types | camelCase.types.ts | `export.types.ts` |
+| Constantes | UPPER_SNAKE_CASE | `API_BASE_URL` |
+| Booléens | prefix is/has/should/can | `isLoading`, `hasError` |
+
+---
+
+## 🎮 11. Viewer 3D (Three.js / React Three Fiber)
+
+### Dépendances
+
+```json
+{
+  "dependencies": {
+    "three": "^0.160.0",
+    "@react-three/fiber": "^8.15.0",
+    "@react-three/drei": "^9.88.0",
+    "@react-three/postprocessing": "^2.15.0"
+  }
+}
+```
+
+### Structure Viewer
+
+```
+features/viewer/
+├── components/
+│   ├── ModelViewer.tsx        # Canvas principal
+│   ├── SceneControls.tsx      # Orbit, zoom, pan
+│   ├── ModelStats.tsx         # Affichage stats mesh
+│   └── CompareView.tsx        # Comparaison avant/après
+├── hooks/
+│   ├── useModelLoader.ts      # Chargement glTF async
+│   └── useViewerControls.ts   # État contrôles
+└── helpers/
+    └── gltfHelpers.ts         # Utils Three.js
+```
+
+### Composant ModelViewer
+
+```typescript
+import { Canvas } from '@react-three/fiber';
+import { OrbitControls, Environment, Grid } from '@react-three/drei';
+import { Suspense } from 'react';
+
+interface ModelViewerProps {
+  modelUrl: string;
+  showWireframe?: boolean;
+  showNormals?: boolean;
+  onModelLoaded?: (stats: ModelStats) => void;
+}
+
+export const ModelViewer: React.FC<ModelViewerProps> = ({
+  modelUrl,
+  showWireframe = false,
+  showNormals = false,
+  onModelLoaded,
+}) => {
+  return (
+    <div className="w-full h-[600px] bg-slate-900 rounded-lg overflow-hidden">
+      <Canvas camera={{ position: [5, 5, 5], fov: 50 }}>
+        <ambientLight intensity={0.5} />
+        <directionalLight position={[10, 10, 5]} intensity={1} />
+        
+        <Environment preset="studio" background blur={0.5} />
+        <Grid infiniteGrid cellSize={1} />
+        
+        <Suspense fallback={<LoadingSpinner3D />}>
+          <Model 
+            url={modelUrl} 
+            showWireframe={showWireframe}
+            onLoaded={onModelLoaded}
+          />
+        </Suspense>
+        
+        <OrbitControls makeDefault enableDamping />
+      </Canvas>
+    </div>
+  );
+};
+```
+
+### Hook useModelLoader
+
+```typescript
+import { useLoader } from '@react-three/fiber';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader';
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader';
+
+export const useModelLoader = (url: string) => {
+  const gltf = useLoader(GLTFLoader, url, (loader) => {
+    // Support DRACO compression
+    const dracoLoader = new DRACOLoader();
+    dracoLoader.setDecoderPath('/draco/');
+    loader.setDRACOLoader(dracoLoader);
+  });
+  
+  const stats = useMemo(() => {
+    let vertexCount = 0;
+    let triangleCount = 0;
+    
+    gltf.scene.traverse((child) => {
+      if (child instanceof THREE.Mesh) {
+        const geo = child.geometry;
+        vertexCount += geo.attributes.position.count;
+        triangleCount += geo.index 
+          ? geo.index.count / 3 
+          : geo.attributes.position.count / 3;
+      }
+    });
+    
+    return { vertexCount, triangleCount };
+  }, [gltf]);
+  
+  return { gltf, stats };
+};
+```
+
+### Règles Three.js
+
+| Règle | Description |
+|-------|-------------|
+| ✅ Dispose resources | Toujours `dispose()` géométries et matériaux |
+| ✅ useFrame pour animations | Pas de `setInterval` dans le canvas |
+| ✅ Suspense obligatoire | Wraper les loaders avec `<Suspense>` |
+| ✅ Keys pour listes | `key` unique sur les `<mesh>` dynamiques |
+| ❌ setState dans useFrame | Peut causer des re-renders infinis |
+
+---
+
+## ✅ Checklist Avant Commit
+
+- [ ] Pas d'erreurs TypeScript
+- [ ] Pas de `console.log`
+- [ ] Tous les hooks ont leurs dépendances
+- [ ] Gestion d'erreur présente
+- [ ] Loading states affichés
+- [ ] Composants accessibles (a11y)
+- [ ] Responsive design testé
+- [ ] Performance acceptable

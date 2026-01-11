@@ -1,0 +1,785 @@
+---
+description: Règles Tests - Vitest, Pytest, Playwright, Locust
+globs: 
+  - "**/*.test.ts"
+  - "**/*.test.tsx"
+  - "**/*.spec.ts"
+  - "**/tests/**/*.py"
+  - "**/test_*.py"
+  - "**/e2e/**/*.ts"
+  - "**/conftest.py"
+alwaysApply: false
+---
+
+# 🧪 Règles Tests
+
+> **Version:** 1.0  
+> **Objectif:** Coverage > 80%
+
+---
+
+## 🎯 Stratégie de Tests
+
+```
+┌─────────────────────────────────────────┐
+│            Tests E2E (Playwright)       │  ← Peu, lents, couvrent flows critiques
+├─────────────────────────────────────────┤
+│        Tests d'Intégration (API)        │  ← Moyennement nombreux
+├─────────────────────────────────────────┤
+│       Tests Unitaires (Vitest/Pytest)   │  ← Nombreux, rapides
+└─────────────────────────────────────────┘
+        Pyramide des Tests
+```
+
+---
+
+## 🔷 1. Tests Frontend (Vitest + Testing Library)
+
+### Configuration
+
+```typescript
+// vitest.config.ts
+import { defineConfig } from 'vitest/config';
+import react from '@vitejs/plugin-react';
+import path from 'path';
+
+export default defineConfig({
+  plugins: [react()],
+  test: {
+    globals: true,
+    environment: 'jsdom',
+    setupFiles: './src/tests/setup.ts',
+    coverage: {
+      provider: 'v8',
+      reporter: ['text', 'json', 'html'],
+      exclude: [
+        'node_modules/',
+        'src/tests/',
+        '**/*.test.{ts,tsx}',
+        '**/*.spec.{ts,tsx}',
+      ],
+      thresholds: {
+        lines: 80,
+        functions: 80,
+        branches: 80,
+        statements: 80,
+      },
+    },
+  },
+  resolve: {
+    alias: {
+      '@': path.resolve(__dirname, './src'),
+    },
+  },
+});
+```
+
+### Setup
+
+```typescript
+// src/tests/setup.ts
+import '@testing-library/jest-dom';
+import { cleanup } from '@testing-library/react';
+import { afterEach, vi } from 'vitest';
+
+// Cleanup après chaque test
+afterEach(() => {
+  cleanup();
+});
+
+// Mock des APIs globales
+global.ResizeObserver = vi.fn().mockImplementation(() => ({
+  observe: vi.fn(),
+  unobserve: vi.fn(),
+  disconnect: vi.fn(),
+}));
+
+// Mock API client
+vi.mock('@/lib/api', () => ({
+  apiClient: {
+    get: vi.fn(),
+    post: vi.fn(),
+    put: vi.fn(),
+    delete: vi.fn(),
+  },
+}));
+```
+
+### Conventions de Tests Frontend
+
+```yaml
+conventions:
+  - "Un fichier test par fichier source (ExportButton.tsx → ExportButton.test.tsx)"
+  - "Tester le comportement, pas l'implémentation"
+  - "Tests user-centric (ce que l'utilisateur voit/fait)"
+  - "Nommer les tests en français : 'devrait faire X quand Y'"
+  - "Arrange-Act-Assert pattern"
+  - "Mock uniquement les dépendances externes (APIs, localStorage)"
+  - "Ne pas tester les détails d'implémentation (state interne)"
+```
+
+### Test de Composant
+
+```typescript
+// components/ExportButton.test.tsx
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { ExportButton } from './ExportButton';
+
+// Wrapper avec providers
+const createWrapper = () => {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+    },
+  });
+  
+  return ({ children }: { children: React.ReactNode }) => (
+    <QueryClientProvider client={queryClient}>
+      {children}
+    </QueryClientProvider>
+  );
+};
+
+describe('ExportButton', () => {
+  const mockOnSuccess = vi.fn();
+  
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+  
+  it('devrait afficher le texte par défaut', () => {
+    render(
+      <ExportButton modelId={1} onSuccess={mockOnSuccess} />,
+      { wrapper: createWrapper() }
+    );
+    
+    expect(screen.getByRole('button')).toHaveTextContent('Exporter');
+  });
+  
+  it('devrait afficher le loading pendant l\'export', async () => {
+    render(
+      <ExportButton modelId={1} onSuccess={mockOnSuccess} />,
+      { wrapper: createWrapper() }
+    );
+    
+    fireEvent.click(screen.getByRole('button'));
+    
+    await waitFor(() => {
+      expect(screen.getByRole('button')).toHaveTextContent('Export en cours...');
+      expect(screen.getByRole('button')).toBeDisabled();
+    });
+  });
+  
+  it('devrait appeler onSuccess après export réussi', async () => {
+    // Mock API success
+    vi.mocked(apiClient.post).mockResolvedValueOnce({ data: { id: 1 } });
+    
+    render(
+      <ExportButton modelId={1} onSuccess={mockOnSuccess} />,
+      { wrapper: createWrapper() }
+    );
+    
+    fireEvent.click(screen.getByRole('button'));
+    
+    await waitFor(() => {
+      expect(mockOnSuccess).toHaveBeenCalled();
+    });
+  });
+  
+  it('devrait gérer les erreurs', async () => {
+    // Mock API error
+    vi.mocked(apiClient.post).mockRejectedValueOnce(new Error('Network error'));
+    
+    render(
+      <ExportButton modelId={1} onSuccess={mockOnSuccess} />,
+      { wrapper: createWrapper() }
+    );
+    
+    fireEvent.click(screen.getByRole('button'));
+    
+    await waitFor(() => {
+      expect(screen.getByText(/erreur/i)).toBeInTheDocument();
+    });
+  });
+});
+```
+
+### Test de Hook
+
+```typescript
+// hooks/useExport.test.ts
+import { describe, it, expect, vi } from 'vitest';
+import { renderHook, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { useExport } from './useExport';
+
+describe('useExport', () => {
+  it('devrait retourner les exports de l\'utilisateur', async () => {
+    const mockExports = [
+      { id: 1, status: 'completed' },
+      { id: 2, status: 'pending' },
+    ];
+    
+    vi.mocked(apiClient.get).mockResolvedValueOnce({ data: mockExports });
+    
+    const { result } = renderHook(() => useExport(), {
+      wrapper: createWrapper(),
+    });
+    
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    
+    expect(result.current.data).toEqual(mockExports);
+  });
+});
+```
+
+---
+
+## 🐍 2. Tests Backend (Pytest)
+
+### Configuration pytest.ini
+
+```ini
+# pytest.ini
+[pytest]
+testpaths = tests
+python_files = test_*.py
+python_classes = Test*
+python_functions = test_*
+asyncio_mode = auto
+markers =
+    unit: Tests unitaires
+    integration: Tests d'intégration
+    slow: Tests lents
+
+# Couverture
+addopts =
+    --cov=app
+    --cov-report=html
+    --cov-report=term-missing
+    --cov-fail-under=80
+    -v
+    --strict-markers
+```
+
+### Fixtures (conftest.py)
+
+```python
+# tests/conftest.py
+import pytest
+from typing import AsyncGenerator
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.orm import sessionmaker
+from httpx import AsyncClient
+
+from app.main import app
+from app.core.config import settings
+from app.models.base import Base
+
+
+@pytest.fixture(scope="session")
+async def test_engine():
+    """Engine de test."""
+    engine = create_async_engine(
+        settings.TEST_DATABASE_URL,
+        echo=True,
+    )
+    
+    # Créer les tables
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    
+    yield engine
+    
+    # Nettoyer
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+    
+    await engine.dispose()
+
+
+# Engine de test (SQLite en mémoire)
+TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
+
+engine = create_async_engine(TEST_DATABASE_URL, echo=True)
+TestingSessionLocal = sessionmaker(
+    engine,
+    class_=AsyncSession,
+    expire_on_commit=False,
+)
+
+
+@pytest.fixture(scope="session")
+def event_loop():
+    """Crée un event loop pour les tests async."""
+    loop = asyncio.get_event_loop_policy().new_event_loop()
+    yield loop
+    loop.close()
+
+
+@pytest.fixture(scope="function")
+async def db_session() -> AsyncGenerator[AsyncSession, None]:
+    """Fournit une session DB de test."""
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    
+    async with TestingSessionLocal() as session:
+        yield session
+    
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+
+
+@pytest.fixture(scope="function")
+async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
+    """Fournit un client HTTP de test."""
+    
+    async def override_get_db():
+        yield db_session
+    
+    app.dependency_overrides[get_db] = override_get_db
+    
+    async with AsyncClient(app=app, base_url="http://test") as ac:
+        yield ac
+    
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
+async def authenticated_client(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> AsyncClient:
+    """Client avec authentification."""
+    from tests.factories import UserFactory
+    
+    user = UserFactory.create()
+    db_session.add(user)
+    await db_session.commit()
+    
+    # Login
+    response = await client.post("/api/v1/auth/login", json={
+        "email": user.email,
+        "password": "testpassword",
+    })
+    token = response.json()["access_token"]
+    
+    client.headers["Authorization"] = f"Bearer {token}"
+    return client
+```
+
+### Factories
+
+```python
+# tests/factories.py
+import factory
+from faker import Faker
+
+from app.models.user import User
+from app.models.export_job import ExportJob, ExportStatus
+
+fake = Faker()
+
+
+class UserFactory(factory.Factory):
+    """Factory pour créer des utilisateurs de test."""
+    
+    class Meta:
+        model = User
+    
+    email = factory.LazyAttribute(lambda _: fake.email())
+    username = factory.LazyAttribute(lambda _: fake.user_name())
+    hashed_password = factory.LazyAttribute(
+        lambda _: hash_password("testpassword")
+    )
+    is_active = True
+
+
+class ExportJobFactory(factory.Factory):
+    """Factory pour créer des jobs d'export de test."""
+    
+    class Meta:
+        model = ExportJob
+    
+    user_id = factory.LazyAttribute(lambda _: fake.random_int(1, 1000))
+    model_ids = factory.LazyAttribute(lambda _: [1, 2, 3])
+    format = "json"
+    status = ExportStatus.PENDING
+```
+
+### Test d'Endpoint
+
+```python
+# tests/api/test_export.py
+import pytest
+from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from tests.factories import ExportJobFactory, UserFactory
+
+
+@pytest.mark.asyncio
+class TestListExports:
+    """Tests pour GET /api/v1/exports."""
+    
+    async def test_list_exports_success(
+        self,
+        authenticated_client: AsyncClient,
+        db_session: AsyncSession,
+    ):
+        """Devrait lister les exports de l'utilisateur."""
+        # Arrange
+        export1 = ExportJobFactory.create(status="completed")
+        export2 = ExportJobFactory.create(status="pending")
+        db_session.add_all([export1, export2])
+        await db_session.commit()
+        
+        # Act
+        response = await authenticated_client.get("/api/v1/exports")
+        
+        # Assert
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) == 2
+    
+    async def test_list_exports_pagination(
+        self,
+        authenticated_client: AsyncClient,
+        db_session: AsyncSession,
+    ):
+        """Devrait paginer correctement."""
+        # Créer 25 exports
+        exports = [ExportJobFactory.create() for _ in range(25)]
+        db_session.add_all(exports)
+        await db_session.commit()
+        
+        # Page 1
+        response = await authenticated_client.get(
+            "/api/v1/exports?skip=0&limit=10"
+        )
+        
+        assert response.status_code == 200
+        assert len(response.json()) == 10
+    
+    async def test_list_exports_unauthorized(
+        self,
+        client: AsyncClient,  # Non authentifié
+    ):
+        """Devrait rejeter sans authentification."""
+        response = await client.get("/api/v1/exports")
+        
+        assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+class TestCreateExport:
+    """Tests pour POST /api/v1/exports."""
+    
+    async def test_create_export_success(
+        self,
+        authenticated_client: AsyncClient,
+        db_session: AsyncSession,
+    ):
+        """Devrait créer un export."""
+        # Arrange - Créer des modèles
+        from tests.factories import ModelFactory
+        models = [ModelFactory.create() for _ in range(3)]
+        db_session.add_all(models)
+        await db_session.commit()
+        
+        # Act
+        response = await authenticated_client.post(
+            "/api/v1/exports",
+            json={
+                "model_ids": [m.id for m in models],
+                "format": "json",
+            }
+        )
+        
+        # Assert
+        assert response.status_code == 201
+        data = response.json()
+        assert data["status"] == "pending"
+        assert data["format"] == "json"
+    
+    async def test_create_export_invalid_models(
+        self,
+        authenticated_client: AsyncClient,
+    ):
+        """Devrait rejeter les modèles inexistants."""
+        response = await authenticated_client.post(
+            "/api/v1/exports",
+            json={
+                "model_ids": [999, 1000],  # N'existent pas
+                "format": "json",
+            }
+        )
+        
+        assert response.status_code == 404
+```
+
+### Test de Service
+
+```python
+# tests/services/test_export_service.py
+import pytest
+from unittest.mock import AsyncMock, patch
+
+from app.services.export_service import ExportService
+from app.exceptions import ModelNotFoundError
+
+
+@pytest.mark.asyncio
+class TestExportService:
+    """Tests pour ExportService."""
+    
+    async def test_create_export_success(self, db_session):
+        """Devrait créer un export avec succès."""
+        # Arrange
+        service = ExportService(db_session)
+        
+        # Mock la validation des modèles
+        with patch.object(service, '_validate_models', new_callable=AsyncMock):
+            # Act
+            result = await service.create_export(
+                user_id=1,
+                data=ExportCreate(
+                    model_ids=[1, 2, 3],
+                    format="json",
+                ),
+            )
+        
+        # Assert
+        assert result.status == ExportStatus.PENDING
+        assert result.user_id == 1
+    
+    async def test_create_export_invalid_models(self, db_session):
+        """Devrait lever une exception si modèles invalides."""
+        service = ExportService(db_session)
+        
+        with pytest.raises(ModelNotFoundError):
+            await service.create_export(
+                user_id=1,
+                data=ExportCreate(
+                    model_ids=[999],  # N'existe pas
+                    format="json",
+                ),
+            )
+```
+
+---
+
+## 🌐 3. Tests E2E (Playwright)
+
+### Configuration
+
+```typescript
+// playwright.config.ts
+import { defineConfig, devices } from '@playwright/test';
+
+export default defineConfig({
+  testDir: './e2e',
+  fullyParallel: true,
+  forbidOnly: !!process.env.CI,
+  retries: process.env.CI ? 2 : 0,
+  workers: process.env.CI ? 1 : undefined,
+  reporter: 'html',
+  
+  use: {
+    baseURL: 'http://localhost:5173',
+    trace: 'on-first-retry',
+    screenshot: 'only-on-failure',
+  },
+  
+  projects: [
+    { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+    { name: 'firefox', use: { ...devices['Desktop Firefox'] } },
+  ],
+  
+  webServer: {
+    command: 'npm run dev',
+    url: 'http://localhost:5173',
+    reuseExistingServer: !process.env.CI,
+  },
+});
+```
+
+### Test E2E
+
+```typescript
+// e2e/export.spec.ts
+import { test, expect } from '@playwright/test';
+
+test.describe('Export de Modèles', () => {
+  test.beforeEach(async ({ page }) => {
+    // Login
+    await page.goto('/login');
+    await page.fill('[name="email"]', 'test@example.com');
+    await page.fill('[name="password"]', 'password123');
+    await page.click('button[type="submit"]');
+    
+    // Attendre la redirection
+    await expect(page).toHaveURL('/dashboard');
+  });
+  
+  test('devrait exporter des modèles avec succès', async ({ page }) => {
+    // Naviguer vers la page des modèles
+    await page.click('nav >> text=Modèles');
+    await expect(page).toHaveURL('/models');
+    
+    // Sélectionner des modèles
+    await page.click('[data-testid="model-checkbox-1"]');
+    await page.click('[data-testid="model-checkbox-2"]');
+    
+    // Cliquer sur Exporter
+    await page.click('button >> text=Exporter');
+    
+    // Vérifier le modal
+    await expect(page.locator('[data-testid="export-modal"]')).toBeVisible();
+    
+    // Sélectionner le format
+    await page.selectOption('select[name="format"]', 'json');
+    
+    // Confirmer
+    await page.click('button >> text=Confirmer');
+    
+    // Vérifier le succès
+    await expect(page.locator('.toast-success')).toContainText('Export lancé');
+  });
+  
+  test('devrait afficher l\'historique des exports', async ({ page }) => {
+    await page.goto('/exports');
+    
+    // Vérifier que la liste s'affiche
+    await expect(page.locator('[data-testid="export-list"]')).toBeVisible();
+    
+    // Vérifier qu'il y a des éléments
+    const items = page.locator('[data-testid^="export-item-"]');
+    await expect(items).toHaveCount.greaterThan(0);
+  });
+});
+```
+
+---
+
+## 🎭 4. Page Objects (Playwright)
+
+```typescript
+// e2e/pages/ExportPage.ts
+import { Page, Locator } from '@playwright/test';
+
+/**
+ * Page Object pour la page d'export.
+ * Encapsule les interactions avec la page.
+ */
+export class ExportPage {
+  readonly page: Page;
+  readonly exportButton: Locator;
+  readonly formatSelect: Locator;
+  readonly confirmButton: Locator;
+  
+  constructor(page: Page) {
+    this.page = page;
+    this.exportButton = page.getByRole('button', { name: /exporter/i });
+    this.formatSelect = page.getByRole('combobox', { name: /format/i });
+    this.confirmButton = page.getByRole('button', { name: /confirmer/i });
+  }
+  
+  async goto() {
+    await this.page.goto('/export');
+  }
+  
+  async selectFormat(format: 'json' | 'yaml' | 'xml') {
+    await this.formatSelect.selectOption(format);
+  }
+  
+  async exportModels(modelIds: number[], format: string) {
+    for (const id of modelIds) {
+      await this.page.getByTestId(`model-${id}`).check();
+    }
+    await this.exportButton.click();
+    await this.selectFormat(format as any);
+    await this.confirmButton.click();
+  }
+}
+```
+
+---
+
+## 🚀 5. Tests de Performance (Locust)
+
+```python
+# tests/performance/locustfile.py
+from locust import HttpUser, task, between
+import random
+
+
+class ExportUser(HttpUser):
+    """Simule un utilisateur qui exporte des modèles."""
+    
+    wait_time = between(1, 3)  # Attente entre tâches
+    
+    def on_start(self):
+        """Setup - Se connecter."""
+        self.client.post("/api/v1/auth/login", json={
+            "email": "test@example.com",
+            "password": "password",
+        })
+    
+    @task(3)  # Poids 3 (plus fréquent)
+    def list_models(self):
+        """Liste les modèles."""
+        self.client.get("/api/v1/models")
+    
+    @task(1)  # Poids 1 (moins fréquent)
+    def create_export(self):
+        """Crée un export."""
+        model_ids = [random.randint(1, 100) for _ in range(5)]
+        self.client.post("/api/v1/exports", json={
+            "model_ids": model_ids,
+            "format": "json",
+        })
+    
+    @task(2)
+    def check_export_status(self):
+        """Vérifie le statut d'un export."""
+        export_id = random.randint(1, 50)
+        self.client.get(f"/api/v1/exports/{export_id}")
+```
+
+### Commandes Locust
+
+```bash
+# Lancer le test de charge
+locust -f tests/performance/locustfile.py --host=http://localhost:8000
+
+# Avec paramètres
+locust -f locustfile.py \
+  --host=http://localhost:8000 \
+  --users=100 \
+  --spawn-rate=10 \
+  --run-time=5m
+```
+
+---
+
+## ✅ Checklist Tests
+
+### Couverture
+- [ ] Tests unitaires pour tous les composants critiques
+- [ ] Tests d'intégration pour tous les endpoints
+- [ ] Tests E2E pour les flows principaux
+- [ ] Coverage > 80%
+
+### Qualité
+- [ ] Noms de tests descriptifs (en français)
+- [ ] Arrange-Act-Assert pattern
+- [ ] Mocks appropriés
+- [ ] Cas limites testés
+- [ ] Tests de régression pour bugs fixés
+- [ ] Page Objects pour tests E2E
+- [ ] Factories pour données de test

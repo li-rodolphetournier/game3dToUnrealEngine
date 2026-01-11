@@ -1,0 +1,707 @@
+---
+description: Règles Backend Python/FastAPI pour l'API et l'orchestration
+globs: 
+  - backend/**/*.py
+  - backend/pyproject.toml
+  - backend/requirements.txt
+alwaysApply: false
+---
+
+# 🐍 Règles Backend - Python + FastAPI
+
+> **Version:** 1.0  
+> **Stack:** Python 3.11+, FastAPI, SQLAlchemy 2.0, Celery, Pydantic
+
+---
+
+## 📁 1. Structure des Fichiers
+
+### Architecture Clean
+
+```
+backend/
+└── app/
+    ├── api/
+    │   └── v1/
+    │       ├── endpoints/
+    │       │   ├── models.py
+    │       │   ├── export.py
+    │       │   └── restore.py
+    │       ├── deps.py          # Dépendances communes
+    │       └── router.py        # Router principal
+    ├── core/
+    │   ├── config.py            # Configuration
+    │   ├── security.py          # Auth, JWT
+    │   └── celery_app.py        # Config Celery
+    ├── models/
+    │   ├── base.py              # Base SQLAlchemy
+    │   ├── model.py             # Modèle Model
+    │   ├── export_job.py        # Modèle ExportJob
+    │   └── user.py              # Modèle User
+    ├── schemas/
+    │   ├── model.py             # Schémas Pydantic
+    │   ├── export.py
+    │   └── common.py            # Schémas communs
+    ├── services/
+    │   ├── model_service.py
+    │   ├── export_service.py
+    │   └── legacy_converter.py
+    ├── repositories/
+    │   ├── model_repository.py
+    │   └── export_repository.py
+    ├── tasks/
+    │   └── export_tasks.py      # Tâches Celery
+    ├── utils/
+    │   ├── legacy/              # Adaptateurs legacy
+    │   │   ├── adapters/
+    │   │   └── parsers/
+    │   └── helpers.py
+    └── main.py                  # Point d'entrée
+```
+
+---
+
+## 🔷 2. Conventions Python
+
+### PEP 8 + Type Hints
+
+```python
+# ✅ BON - Type hints complets
+from typing import List, Optional
+from datetime import datetime
+
+async def get_user_exports(
+    user_id: int,
+    skip: int = 0,
+    limit: int = 20,
+    status_filter: Optional[str] = None,
+) -> List[ExportJob]:
+    """
+    Récupère les exports d'un utilisateur.
+    
+    Args:
+        user_id: ID de l'utilisateur
+        skip: Offset pour pagination
+        limit: Limite de résultats
+        status_filter: Filtrer par statut (optionnel)
+    
+    Returns:
+        Liste des jobs d'export
+    
+    Raises:
+        UserNotFoundError: Si l'utilisateur n'existe pas
+    """
+    pass
+```
+
+### Docstrings Google Style
+
+```python
+def process_export(
+    model_ids: List[int],
+    format: ExportFormat,
+    config: ExportConfig,
+) -> ExportResult:
+    """
+    Traite l'export de modèles.
+    
+    Cette fonction orchestre l'export complet en:
+    1. Validant les modèles
+    2. Générant les fichiers
+    3. Stockant le résultat
+    
+    Args:
+        model_ids: Liste des IDs de modèles à exporter
+        format: Format de sortie (json, yaml, xml)
+        config: Configuration d'export
+    
+    Returns:
+        ExportResult contenant le chemin du fichier et métadonnées
+    
+    Raises:
+        ModelNotFoundError: Si un modèle n'existe pas
+        ExportError: Si l'export échoue
+    
+    Examples:
+        >>> result = process_export([1, 2, 3], 'json', config)
+        >>> print(result.file_path)
+        '/exports/export_123.json'
+    """
+    pass
+```
+
+### Conventions de Nommage
+
+| Type | Convention | Exemple |
+|------|------------|---------|
+| Fichiers | snake_case.py | `export_service.py` |
+| Classes | PascalCase | `ExportService` |
+| Fonctions | snake_case | `create_export` |
+| Constantes | UPPER_SNAKE_CASE | `MAX_EXPORT_SIZE` |
+| Privé | _prefixe | `_process_export` |
+
+```python
+# Fichier: export_service.py
+
+# Constantes
+MAX_EXPORT_SIZE = 1000
+DEFAULT_FORMAT = "json"
+
+# Classe
+class ExportService:
+    # Méthode publique
+    async def create_export(self, config: ExportConfig) -> ExportJob:
+        return await self._process_export(config)
+    
+    # Méthode privée
+    async def _process_export(self, config: ExportConfig) -> ExportJob:
+        pass
+```
+
+---
+
+## 🚀 3. FastAPI Endpoints
+
+### Structure d'un Endpoint
+
+```python
+from typing import List
+from fastapi import APIRouter, Depends, Query, status, HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.v1.deps import get_current_user, get_db
+from app.schemas.export import ExportResponse, ExportCreate, ExportStatus
+from app.services.export_service import ExportService
+from app.models.user import User
+
+router = APIRouter(prefix="/exports", tags=["exports"])
+
+
+@router.get(
+    "/",
+    response_model=List[ExportResponse],
+    summary="Liste les exports",
+    description="Récupère la liste des exports de l'utilisateur courant",
+    responses={
+        200: {"description": "Liste des exports"},
+        401: {"description": "Non authentifié"},
+    }
+)
+async def list_exports(
+    skip: int = Query(0, ge=0, description="Nombre d'éléments à sauter"),
+    limit: int = Query(20, ge=1, le=100, description="Nombre d'éléments max"),
+    status: ExportStatus | None = Query(None, description="Filtrer par statut"),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> List[ExportResponse]:
+    """Liste les exports de l'utilisateur."""
+    service = ExportService(db)
+    exports = await service.get_user_exports(
+        user_id=current_user.id,
+        skip=skip,
+        limit=limit,
+        status_filter=status,
+    )
+    return [ExportResponse.from_orm(export) for export in exports]
+
+
+@router.post(
+    "/",
+    response_model=ExportResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Crée un export",
+)
+async def create_export(
+    data: ExportCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> ExportResponse:
+    """Crée un nouveau job d'export."""
+    service = ExportService(db)
+    export = await service.create_export(
+        user_id=current_user.id,
+        data=data,
+    )
+    return ExportResponse.from_orm(export)
+```
+
+---
+
+## 📦 4. Schémas Pydantic
+
+```python
+from datetime import datetime
+from enum import Enum
+from pydantic import BaseModel, Field, validator
+
+
+class ExportFormat(str, Enum):
+    JSON = "json"
+    YAML = "yaml"
+    XML = "xml"
+
+
+class ExportStatus(str, Enum):
+    PENDING = "pending"
+    PROCESSING = "processing"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class ExportCreate(BaseModel):
+    """Schéma pour création d'export."""
+    
+    model_ids: list[int] = Field(
+        ...,
+        min_length=1,
+        max_length=100,
+        description="IDs des modèles à exporter"
+    )
+    format: ExportFormat = Field(
+        default=ExportFormat.JSON,
+        description="Format de sortie"
+    )
+    include_metadata: bool = Field(
+        default=True,
+        description="Inclure les métadonnées"
+    )
+    
+    @validator('model_ids')
+    def validate_unique_ids(cls, v):
+        if len(v) != len(set(v)):
+            raise ValueError("Les IDs doivent être uniques")
+        return v
+
+
+class ExportResponse(BaseModel):
+    """Schéma de réponse pour export."""
+    
+    id: int
+    status: ExportStatus
+    format: ExportFormat
+    file_path: str | None
+    created_at: datetime
+    completed_at: datetime | None
+    error_message: str | None
+    
+    class Config:
+        from_attributes = True
+```
+
+---
+
+## 🗄️ 5. Services
+
+### Service de Base Générique
+
+```python
+from typing import Generic, TypeVar, Type, Optional, List
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+
+ModelType = TypeVar("ModelType")
+CreateSchemaType = TypeVar("CreateSchemaType")
+UpdateSchemaType = TypeVar("UpdateSchemaType")
+
+
+class BaseService(Generic[ModelType, CreateSchemaType, UpdateSchemaType]):
+    """Service de base avec opérations CRUD."""
+    
+    def __init__(self, model: Type[ModelType], db: AsyncSession):
+        self.model = model
+        self.db = db
+    
+    async def get(self, id: int) -> Optional[ModelType]:
+        """Récupère une entité par ID."""
+        result = await self.db.execute(
+            select(self.model).where(self.model.id == id)
+        )
+        return result.scalar_one_or_none()
+    
+    async def get_multi(
+        self,
+        skip: int = 0,
+        limit: int = 100,
+    ) -> List[ModelType]:
+        """Récupère plusieurs entités."""
+        result = await self.db.execute(
+            select(self.model).offset(skip).limit(limit)
+        )
+        return list(result.scalars().all())
+    
+    async def create(self, obj_in: CreateSchemaType) -> ModelType:
+        """Crée une nouvelle entité."""
+        db_obj = self.model(**obj_in.model_dump())
+        self.db.add(db_obj)
+        await self.db.commit()
+        await self.db.refresh(db_obj)
+        return db_obj
+    
+    async def update(
+        self,
+        id: int,
+        obj_in: UpdateSchemaType,
+    ) -> Optional[ModelType]:
+        """Met à jour une entité."""
+        db_obj = await self.get(id)
+        if not db_obj:
+            return None
+        
+        update_data = obj_in.model_dump(exclude_unset=True)
+        for field, value in update_data.items():
+            setattr(db_obj, field, value)
+        
+        await self.db.commit()
+        await self.db.refresh(db_obj)
+        return db_obj
+    
+    async def delete(self, id: int) -> bool:
+        """Supprime une entité."""
+        db_obj = await self.get(id)
+        if not db_obj:
+            return False
+        
+        await self.db.delete(db_obj)
+        await self.db.commit()
+        return True
+```
+
+### Pattern Service Métier
+
+```python
+from typing import List, Optional
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.export_job import ExportJob
+from app.schemas.export import ExportCreate, ExportStatus
+from app.exceptions import ModelNotFoundError, ExportError
+
+
+class ExportService(BaseService[ExportJob, ExportCreate, None]):
+    """Service de gestion des exports."""
+    
+    def __init__(self, db: AsyncSession):
+        self.db = db
+    
+    async def create_export(
+        self,
+        user_id: int,
+        data: ExportCreate,
+    ) -> ExportJob:
+        """
+        Crée un nouveau job d'export.
+        
+        Args:
+            user_id: ID de l'utilisateur
+            data: Données de création
+        
+        Returns:
+            Job d'export créé
+        
+        Raises:
+            ModelNotFoundError: Si un modèle n'existe pas
+        """
+        # Valider que les modèles existent
+        await self._validate_models(data.model_ids)
+        
+        # Créer le job
+        export_job = ExportJob(
+            user_id=user_id,
+            model_ids=data.model_ids,
+            format=data.format,
+            status=ExportStatus.PENDING,
+        )
+        
+        self.db.add(export_job)
+        await self.db.commit()
+        await self.db.refresh(export_job)
+        
+        # Lancer la tâche Celery
+        from app.tasks.export_tasks import process_export_task
+        process_export_task.delay(export_job.id)
+        
+        return export_job
+    
+    async def get_user_exports(
+        self,
+        user_id: int,
+        skip: int = 0,
+        limit: int = 20,
+        status_filter: Optional[ExportStatus] = None,
+    ) -> List[ExportJob]:
+        """Récupère les exports d'un utilisateur."""
+        query = select(ExportJob).where(ExportJob.user_id == user_id)
+        
+        if status_filter:
+            query = query.where(ExportJob.status == status_filter)
+        
+        query = query.order_by(ExportJob.created_at.desc())
+        query = query.offset(skip).limit(limit)
+        
+        result = await self.db.execute(query)
+        return list(result.scalars().all())
+    
+    async def _validate_models(self, model_ids: List[int]) -> None:
+        """Valide que tous les modèles existent."""
+        from app.models.model import Model
+        
+        query = select(Model.id).where(Model.id.in_(model_ids))
+        result = await self.db.execute(query)
+        found_ids = set(result.scalars().all())
+        
+        missing_ids = set(model_ids) - found_ids
+        if missing_ids:
+            raise ModelNotFoundError(
+                f"Modèles introuvables: {missing_ids}"
+            )
+```
+
+---
+
+## ⚠️ 6. Gestion d'Erreurs
+
+### Exceptions Typées
+
+```python
+# app/exceptions.py
+
+class AppError(Exception):
+    """Exception de base de l'application."""
+    
+    def __init__(self, message: str, code: str = "APP_ERROR"):
+        self.message = message
+        self.code = code
+        super().__init__(message)
+
+
+class ModelNotFoundError(AppError):
+    """Modèle non trouvé."""
+    
+    def __init__(self, message: str):
+        super().__init__(message, code="MODEL_NOT_FOUND")
+
+
+class ExportError(AppError):
+    """Erreur lors de l'export."""
+    
+    def __init__(self, message: str):
+        super().__init__(message, code="EXPORT_ERROR")
+
+
+class AuthenticationError(AppError):
+    """Erreur d'authentification."""
+    
+    def __init__(self, message: str = "Non authentifié"):
+        super().__init__(message, code="UNAUTHORIZED")
+```
+
+### Handler Global
+
+```python
+# app/api/v1/error_handlers.py
+from fastapi import Request
+from fastapi.responses import JSONResponse
+
+from app.exceptions import AppError, ModelNotFoundError, AuthenticationError
+
+
+async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
+    """Handler pour les exceptions applicatives."""
+    
+    status_codes = {
+        "MODEL_NOT_FOUND": 404,
+        "EXPORT_ERROR": 400,
+        "UNAUTHORIZED": 401,
+    }
+    
+    return JSONResponse(
+        status_code=status_codes.get(exc.code, 500),
+        content={
+            "error": {
+                "code": exc.code,
+                "message": exc.message,
+            }
+        }
+    )
+```
+
+---
+
+## ⚡ Patterns Async/Await
+
+```python
+import asyncio
+from sqlalchemy.ext.asyncio import AsyncSession
+
+# ✅ BON - Opérations I/O async parallèles
+async def get_multiple_models(
+    model_ids: List[int],
+    db: AsyncSession,
+) -> List[ModelDefinition]:
+    """Récupère plusieurs modèles en parallèle."""
+    tasks = [get_model(id, db) for id in model_ids]
+    results = await asyncio.gather(*tasks)
+    return [r for r in results if r is not None]
+
+# ✅ BON - Retry avec backoff exponentiel
+async def retry_with_backoff(func, max_retries: int = 3):
+    """Retry avec backoff exponentiel."""
+    for attempt in range(max_retries):
+        try:
+            return await func()
+        except Exception as e:
+            if attempt == max_retries - 1:
+                raise
+            await asyncio.sleep(2 ** attempt)  # Pas time.sleep()!
+
+# ❌ MAUVAIS - Sleep bloquant
+def bad_example():
+    time.sleep(1)  # Bloque l'event loop!
+```
+
+---
+
+## ⚙️ 7. Tâches Celery
+
+### Configuration Celery
+
+```python
+# tasks/celery_app.py
+from celery import Celery
+from app.core.config import settings
+
+celery_app = Celery(
+    "app",
+    broker=settings.CELERY_BROKER_URL,
+    backend=settings.CELERY_RESULT_BACKEND,
+)
+
+celery_app.conf.update(
+    task_serializer="json",
+    accept_content=["json"],
+    result_serializer="json",
+    timezone="UTC",
+    enable_utc=True,
+    task_track_started=True,
+    task_time_limit=30 * 60,  # 30 minutes
+    task_soft_time_limit=25 * 60,  # 25 minutes
+)
+```
+
+### Tâche Async avec Celery
+
+```python
+# app/tasks/export_tasks.py
+from celery import Task
+from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
+from app.tasks.celery_app import celery_app
+from app.services.export_service import ExportService
+from app.core.config import settings
+import asyncio
+
+
+class AsyncTask(Task):
+    """Tâche Celery qui supporte async."""
+    
+    def __call__(self, *args, **kwargs):
+        return asyncio.run(self.run(*args, **kwargs))
+    
+    async def run(self, *args, **kwargs):
+        raise NotImplementedError()
+
+
+@celery_app.task(
+    bind=True,
+    base=AsyncTask,
+    name="process_export",
+    max_retries=3,
+    default_retry_delay=60,
+)
+async def process_export_task(self, export_job_id: int) -> dict:
+    """
+    Traite un job d'export de manière asynchrone.
+    
+    Args:
+        export_job_id: ID du job d'export
+    
+    Returns:
+        Résultat du traitement
+    """
+    # Créer une session DB async
+    engine = create_async_engine(settings.DATABASE_URL)
+    async with AsyncSession(engine) as db:
+        service = ExportService(db)
+        
+        try:
+            # Traiter l'export
+            result = await service.process_export_job(export_job_id)
+            return {
+                "status": "success",
+                "export_id": export_job_id,
+                "file_url": result.file_url,
+            }
+            
+        except Exception as exc:
+            # Retry en cas d'erreur
+            raise self.retry(exc=exc)
+        
+        finally:
+            await engine.dispose()
+```
+
+---
+
+## 🔧 8. Configuration
+
+```python
+# app/core/config.py
+from pydantic_settings import BaseSettings
+from functools import lru_cache
+
+
+class Settings(BaseSettings):
+    """Configuration de l'application."""
+    
+    # Application
+    APP_NAME: str = "Export Manager"
+    DEBUG: bool = False
+    
+    # Database
+    DATABASE_URL: str
+    
+    # Redis
+    REDIS_URL: str = "redis://localhost:6379"
+    
+    # Security
+    SECRET_KEY: str
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
+    
+    # Storage
+    STORAGE_BACKEND: str = "minio"  # minio, s3, local
+    MINIO_ENDPOINT: str = "localhost:9000"
+    MINIO_ACCESS_KEY: str
+    MINIO_SECRET_KEY: str
+    
+    class Config:
+        env_file = ".env"
+        case_sensitive = True
+
+
+@lru_cache()
+def get_settings() -> Settings:
+    return Settings()
+```
+
+---
+
+## ✅ Checklist Avant Commit
+
+- [ ] Type hints complets
+- [ ] Docstrings Google Style présentes
+- [ ] Validation Pydantic
+- [ ] Gestion erreurs avec exceptions custom
+- [ ] Async/await pour I/O
+- [ ] Transactions DB correctes
+- [ ] Pas de secrets hardcodés
+- [ ] Tests unitaires écrits

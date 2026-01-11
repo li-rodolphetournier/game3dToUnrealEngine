@@ -1,0 +1,541 @@
+---
+description: Règles Sécurité - Auth, validation, protection des données
+globs: 
+  - "**/auth/**/*.py"
+  - "**/security/**/*.py"
+  - "**/api/**/*.py"
+  - backend/app/core/security.py
+alwaysApply: false
+---
+
+# 🔐 Règles Sécurité
+
+> **Version:** 1.0  
+> **Principe:** Defense in Depth
+
+---
+
+## 🎯 Principes Fondamentaux
+
+```yaml
+règles_absolues:
+  - Ne JAMAIS faire confiance aux données utilisateur
+  - Valider TOUTES les entrées
+  - Échapper TOUTES les sorties
+  - Utiliser TOUJOURS des requêtes paramétrées
+  - JAMAIS de secrets dans le code
+```
+
+---
+
+## 🔑 1. Authentification
+
+### JWT avec FastAPI
+
+```python
+# app/core/security.py
+from datetime import datetime, timedelta
+from typing import Optional
+from jose import JWTError, jwt
+from passlib.context import CryptContext
+from pydantic import BaseModel
+
+from app.core.config import get_settings
+
+settings = get_settings()
+
+# Hachage des mots de passe
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+
+
+class TokenData(BaseModel):
+    user_id: int
+    exp: datetime
+
+
+def create_access_token(
+    user_id: int,
+    expires_delta: Optional[timedelta] = None,
+) -> str:
+    """Crée un token JWT."""
+    if expires_delta:
+        expire = datetime.utcnow() + expires_delta
+    else:
+        expire = datetime.utcnow() + timedelta(
+            minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES
+        )
+    
+    to_encode = {
+        "sub": str(user_id),
+        "exp": expire,
+        "iat": datetime.utcnow(),
+    }
+    
+    return jwt.encode(
+        to_encode,
+        settings.SECRET_KEY,
+        algorithm="HS256",
+    )
+
+
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    """Vérifie un mot de passe."""
+    return pwd_context.verify(plain_password, hashed_password)
+
+
+def hash_password(password: str) -> str:
+    """Hache un mot de passe."""
+    return pwd_context.hash(password)
+
+
+def decode_token(token: str) -> Optional[TokenData]:
+    """Décode et valide un token JWT."""
+    try:
+        payload = jwt.decode(
+            token,
+            settings.SECRET_KEY,
+            algorithms=["HS256"],
+        )
+        return TokenData(
+            user_id=int(payload["sub"]),
+            exp=payload["exp"],
+        )
+    except JWTError:
+        return None
+```
+
+### Dépendance d'Authentification
+
+```python
+# app/api/v1/deps.py
+from fastapi import Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordBearer
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.security import decode_token
+from app.models.user import User
+
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
+
+
+async def get_current_user(
+    token: str = Depends(oauth2_scheme),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    """Récupère l'utilisateur courant depuis le token."""
+    
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Token invalide ou expiré",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    
+    # Décoder le token
+    token_data = decode_token(token)
+    if token_data is None:
+        raise credentials_exception
+    
+    # Récupérer l'utilisateur
+    user = await db.get(User, token_data.user_id)
+    if user is None:
+        raise credentials_exception
+    
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Compte désactivé",
+        )
+    
+    return user
+```
+
+---
+
+## ✅ 2. Validation des Entrées
+
+### Validation Pydantic Stricte
+
+```python
+from pydantic import BaseModel, Field, validator, EmailStr
+import re
+
+
+class UserCreate(BaseModel):
+    """Schéma de création utilisateur avec validation stricte."""
+    
+    email: EmailStr
+    
+    password: str = Field(
+        min_length=8,
+        max_length=128,
+        description="Mot de passe (8-128 caractères)",
+    )
+    
+    username: str = Field(
+        min_length=3,
+        max_length=50,
+        pattern=r"^[a-zA-Z0-9_-]+$",
+    )
+    
+    @validator('password')
+    def password_strength(cls, v):
+        """Vérifie la force du mot de passe."""
+        if not re.search(r'[A-Z]', v):
+            raise ValueError('Doit contenir une majuscule')
+        if not re.search(r'[a-z]', v):
+            raise ValueError('Doit contenir une minuscule')
+        if not re.search(r'\d', v):
+            raise ValueError('Doit contenir un chiffre')
+        return v
+    
+    @validator('username')
+    def username_not_reserved(cls, v):
+        """Vérifie que le username n'est pas réservé."""
+        reserved = {'admin', 'root', 'system', 'api'}
+        if v.lower() in reserved:
+            raise ValueError('Ce nom est réservé')
+        return v
+```
+
+### Validation Frontend (Zod)
+
+```typescript
+import { z } from 'zod';
+
+const userSchema = z.object({
+  email: z.string().email('Email invalide'),
+  
+  password: z
+    .string()
+    .min(8, 'Minimum 8 caractères')
+    .max(128, 'Maximum 128 caractères')
+    .regex(/[A-Z]/, 'Doit contenir une majuscule')
+    .regex(/[a-z]/, 'Doit contenir une minuscule')
+    .regex(/\d/, 'Doit contenir un chiffre'),
+  
+  username: z
+    .string()
+    .min(3)
+    .max(50)
+    .regex(/^[a-zA-Z0-9_-]+$/, 'Caractères invalides'),
+});
+```
+
+---
+
+## 🛡️ 3. Protection contre les Injections
+
+### SQL Injection
+
+```python
+# ❌ MAUVAIS - Injection possible
+query = f"SELECT * FROM users WHERE email = '{user_input}'"
+
+# ✅ BON - Requête paramétrée avec SQLAlchemy
+from sqlalchemy import select
+
+query = select(User).where(User.email == user_input)
+result = await db.execute(query)
+```
+
+### XSS (Cross-Site Scripting)
+
+```typescript
+// ❌ MAUVAIS - XSS possible
+<div dangerouslySetInnerHTML={{ __html: userInput }} />
+
+// ✅ BON - Contenu échappé automatiquement par React
+<div>{userInput}</div>
+
+// ✅ BON - Si HTML nécessaire, sanitizer
+import DOMPurify from 'dompurify';
+
+const cleanHTML = DOMPurify.sanitize(userInput);
+<div dangerouslySetInnerHTML={{ __html: cleanHTML }} />
+```
+
+### Path Traversal
+
+```python
+import os
+from pathlib import Path
+
+# ❌ MAUVAIS - Path traversal possible
+file_path = f"/uploads/{user_filename}"
+
+# ✅ BON - Validation du chemin
+UPLOAD_DIR = Path("/uploads")
+
+def safe_file_path(filename: str) -> Path:
+    """Génère un chemin sûr pour le fichier."""
+    # Nettoyer le nom de fichier
+    safe_name = Path(filename).name  # Retire les ../
+    
+    # Construire le chemin
+    file_path = UPLOAD_DIR / safe_name
+    
+    # Vérifier que le chemin reste dans UPLOAD_DIR
+    if not file_path.resolve().is_relative_to(UPLOAD_DIR.resolve()):
+        raise ValueError("Chemin de fichier invalide")
+    
+    return file_path
+```
+
+---
+
+## 🔒 4. Gestion des Secrets
+
+### Variables d'Environnement
+
+```python
+# app/core/config.py
+from pydantic_settings import BaseSettings
+
+
+class Settings(BaseSettings):
+    """Configuration depuis variables d'environnement."""
+    
+    # ✅ Secrets depuis .env (jamais dans le code)
+    SECRET_KEY: str
+    DATABASE_URL: str
+    REDIS_URL: str
+    
+    # API keys externes
+    SMTP_PASSWORD: str
+    AWS_SECRET_KEY: str
+    
+    class Config:
+        env_file = ".env"
+        case_sensitive = True
+```
+
+### Fichier .env.example
+
+```bash
+# .env.example (à committer)
+SECRET_KEY=change-me-in-production
+DATABASE_URL=postgresql://user:pass@localhost/db
+REDIS_URL=redis://localhost:6379
+
+# .env (NE PAS committer - dans .gitignore)
+SECRET_KEY=votre-secret-super-long-et-aleatoire
+DATABASE_URL=postgresql://prod_user:prod_pass@prod_host/prod_db
+```
+
+---
+
+## 🛡️ 5. Protection CSRF
+
+```python
+# Backend - CSRF Token avec fastapi_csrf_protect
+from fastapi_csrf_protect import CsrfProtect
+from pydantic import BaseModel
+
+class CsrfSettings(BaseModel):
+    secret_key: str = settings.SECRET_KEY
+    cookie_samesite: str = "lax"
+
+@CsrfProtect.load_config
+def get_csrf_config():
+    return CsrfSettings()
+
+# Endpoint protégé
+@router.post("/models")
+async def create_model(
+    request: Request,
+    csrf_protect: CsrfProtect = Depends(),
+):
+    await csrf_protect.validate_csrf_token(request)
+    # ...
+```
+
+---
+
+## 🚫 6. Rate Limiting
+
+```python
+from fastapi import FastAPI, Request
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.util import get_remote_address
+from slowapi.errors import RateLimitExceeded
+
+limiter = Limiter(key_func=get_remote_address)
+app = FastAPI()
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+@app.post("/api/v1/auth/login")
+@limiter.limit("5/minute")  # 5 tentatives par minute
+async def login(request: Request, data: LoginRequest):
+    """Endpoint de login avec rate limiting."""
+    pass
+
+
+@app.post("/api/v1/exports")
+@limiter.limit("10/hour")  # 10 exports par heure
+async def create_export(request: Request, data: ExportCreate):
+    """Création d'export avec limite."""
+    pass
+```
+
+---
+
+## 🌐 7. CORS et Headers Sécurité
+
+```python
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.httpsredirect import HTTPSRedirectMiddleware
+
+app = FastAPI()
+
+# CORS - Configuration stricte
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "https://app.example.com",
+        "https://admin.example.com",
+    ],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
+    allow_headers=["Authorization", "Content-Type"],
+)
+
+# Forcer HTTPS en production
+if settings.ENVIRONMENT == "production":
+    app.add_middleware(HTTPSRedirectMiddleware)
+
+
+# Headers de sécurité
+@app.middleware("http")
+async def add_security_headers(request, call_next):
+    response = await call_next(request)
+    
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-XSS-Protection"] = "1; mode=block"
+    response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    response.headers["Content-Security-Policy"] = "default-src 'self'"
+    
+    return response
+```
+
+---
+
+## 📋 8. Autorisation (RBAC)
+
+```python
+from enum import Enum
+from functools import wraps
+from fastapi import Depends, HTTPException, status
+
+
+class UserRole(str, Enum):
+    ADMIN = "admin"
+    USER = "user"
+    READONLY = "readonly"
+
+
+class Permission(str, Enum):
+    READ_MODELS = "read:models"
+    WRITE_MODELS = "write:models"
+    DELETE_MODELS = "delete:models"
+    EXPORT_MODELS = "export:models"
+    MANAGE_USERS = "manage:users"
+
+
+# Mapping rôles -> permissions
+ROLE_PERMISSIONS = {
+    UserRole.READONLY: [
+        Permission.READ_MODELS,
+    ],
+    UserRole.USER: [
+        Permission.READ_MODELS,
+        Permission.EXPORT_MODELS,
+    ],
+    UserRole.ADMIN: [
+        Permission.READ_MODELS,
+        Permission.WRITE_MODELS,
+        Permission.DELETE_MODELS,
+        Permission.EXPORT_MODELS,
+        Permission.MANAGE_USERS,
+    ],
+}
+
+
+class RoleChecker:
+    """Vérifie que l'utilisateur a le rôle requis."""
+    
+    def __init__(self, allowed_roles: list[UserRole]):
+        self.allowed_roles = allowed_roles
+    
+    def __call__(
+        self,
+        user: User = Depends(get_current_user),
+    ) -> User:
+        if user.role not in self.allowed_roles:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Insufficient permissions",
+            )
+        return user
+
+
+# Utilisation avec RoleChecker
+@router.delete(
+    "/models/{model_id}",
+    dependencies=[Depends(RoleChecker([UserRole.ADMIN]))],
+)
+async def delete_model(model_id: int):
+    """Seuls les admins peuvent supprimer."""
+    pass
+
+
+# Utilisation avec décorateur
+def require_permission(permission: Permission):
+    """Décorateur pour vérifier les permissions."""
+    
+    def decorator(func):
+        @wraps(func)
+        async def wrapper(*args, current_user: User, **kwargs):
+            user_permissions = ROLE_PERMISSIONS.get(current_user.role, [])
+            
+            if permission not in user_permissions:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Permission requise: {permission}",
+                )
+            
+            return await func(*args, current_user=current_user, **kwargs)
+        
+        return wrapper
+    return decorator
+```
+
+---
+
+## ✅ Checklist Sécurité
+
+### Authentification
+- [ ] Mots de passe hachés (bcrypt)
+- [ ] JWT avec expiration courte
+- [ ] Refresh tokens sécurisés
+- [ ] Logout invalide le token
+
+### Validation
+- [ ] Toutes les entrées validées
+- [ ] Types stricts (Pydantic/Zod)
+- [ ] Limites de taille définies
+
+### Protection
+- [ ] Requêtes SQL paramétrées
+- [ ] XSS impossible (échappement)
+- [ ] CSRF tokens si nécessaire
+- [ ] Rate limiting actif
+
+### Configuration
+- [ ] HTTPS obligatoire en production
+- [ ] CORS restrictif
+- [ ] Headers sécurité présents
+- [ ] Secrets dans variables d'env

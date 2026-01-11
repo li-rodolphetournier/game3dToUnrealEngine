@@ -1,0 +1,449 @@
+---
+description: Règles Base de données PostgreSQL/SQLAlchemy/Alembic
+globs: 
+  - backend/app/models/**/*.py
+  - backend/alembic/**/*.py
+  - "**/migrations/**/*.py"
+alwaysApply: false
+---
+
+# 🗄️ Règles Base de Données
+
+> **Version:** 1.0  
+> **Stack:** PostgreSQL, SQLAlchemy 2.0, Alembic
+
+---
+
+## 📁 1. Structure des Fichiers
+
+```
+backend/
+├── app/
+│   ├── models/
+│   │   ├── __init__.py
+│   │   ├── base.py          # Classe de base
+│   │   ├── mixins.py        # Mixins réutilisables
+│   │   ├── user.py
+│   │   ├── model.py
+│   │   └── export_job.py
+│   └── core/
+│       └── database.py      # Configuration DB
+└── alembic/
+    ├── versions/            # Migrations
+    ├── env.py
+    └── alembic.ini
+```
+
+---
+
+## 🔷 2. Modèles SQLAlchemy
+
+### Classe de Base
+
+```python
+# app/models/base.py
+from datetime import datetime
+from sqlalchemy import Column, Integer, DateTime
+from sqlalchemy.orm import declarative_base
+
+Base = declarative_base()
+
+
+class TimestampMixin:
+    """Mixin pour timestamps automatiques."""
+    
+    created_at = Column(
+        DateTime,
+        default=datetime.utcnow,
+        nullable=False,
+    )
+    updated_at = Column(
+        DateTime,
+        default=datetime.utcnow,
+        onupdate=datetime.utcnow,
+        nullable=False,
+    )
+
+
+class BaseModel(Base, TimestampMixin):
+    """Classe de base pour tous les modèles."""
+    
+    __abstract__ = True
+    
+    id = Column(Integer, primary_key=True, autoincrement=True)
+```
+
+### Exemple de Modèle
+
+```python
+# app/models/export_job.py
+from enum import Enum
+from sqlalchemy import Column, Integer, String, ForeignKey, Enum as SQLEnum
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.orm import relationship
+
+from app.models.base import BaseModel
+
+
+class ExportStatus(str, Enum):
+    PENDING = "pending"
+    PROCESSING = "processing"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class ExportFormat(str, Enum):
+    JSON = "json"
+    YAML = "yaml"
+    XML = "xml"
+
+
+class ExportJob(BaseModel):
+    """Modèle pour les jobs d'export."""
+    
+    __tablename__ = "export_jobs"
+    
+    # Clé étrangère
+    user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    
+    # Données
+    model_ids = Column(
+        ARRAY(Integer),
+        nullable=False,
+    )
+    format = Column(
+        SQLEnum(ExportFormat),
+        default=ExportFormat.JSON,
+        nullable=False,
+    )
+    status = Column(
+        SQLEnum(ExportStatus),
+        default=ExportStatus.PENDING,
+        nullable=False,
+        index=True,
+    )
+    
+    # Résultat
+    file_path = Column(String(500), nullable=True)
+    file_size = Column(Integer, nullable=True)
+    metadata = Column(JSONB, nullable=True)
+    error_message = Column(String(1000), nullable=True)
+    
+    # Relations
+    user = relationship("User", back_populates="export_jobs")
+    
+    def __repr__(self) -> str:
+        return f"<ExportJob(id={self.id}, status={self.status})>"
+```
+
+---
+
+## 🔗 3. Relations
+
+### Types de Relations
+
+```python
+# One-to-Many
+class User(BaseModel):
+    __tablename__ = "users"
+    
+    # Un utilisateur a plusieurs exports
+    export_jobs = relationship(
+        "ExportJob",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+
+
+class ExportJob(BaseModel):
+    __tablename__ = "export_jobs"
+    
+    user_id = Column(Integer, ForeignKey("users.id"))
+    user = relationship("User", back_populates="export_jobs")
+
+
+# Many-to-Many
+class Model(BaseModel):
+    __tablename__ = "models"
+    
+    tags = relationship(
+        "Tag",
+        secondary="model_tags",  # Table d'association
+        back_populates="models",
+    )
+
+
+# Table d'association
+model_tags = Table(
+    "model_tags",
+    Base.metadata,
+    Column("model_id", ForeignKey("models.id"), primary_key=True),
+    Column("tag_id", ForeignKey("tags.id"), primary_key=True),
+)
+```
+
+---
+
+## 📝 4. Migrations Alembic
+
+### Création d'une Migration
+
+```bash
+# Générer une migration auto
+alembic revision --autogenerate -m "Add export_jobs table"
+
+# Créer une migration vide
+alembic revision -m "Add custom index"
+```
+
+### Structure d'une Migration
+
+```python
+# alembic/versions/xxxx_add_export_jobs.py
+"""Add export_jobs table
+
+Revision ID: xxxx
+Revises: yyyy
+Create Date: 2025-01-01 12:00:00
+"""
+from alembic import op
+import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
+
+# Revision identifiers
+revision = 'xxxx'
+down_revision = 'yyyy'
+branch_labels = None
+depends_on = None
+
+
+def upgrade() -> None:
+    """Applique la migration."""
+    op.create_table(
+        'export_jobs',
+        sa.Column('id', sa.Integer(), nullable=False),
+        sa.Column('user_id', sa.Integer(), nullable=False),
+        sa.Column('model_ids', postgresql.ARRAY(sa.Integer()), nullable=False),
+        sa.Column('format', sa.Enum('json', 'yaml', 'xml', name='exportformat'), nullable=False),
+        sa.Column('status', sa.Enum('pending', 'processing', 'completed', 'failed', name='exportstatus'), nullable=False),
+        sa.Column('file_path', sa.String(500), nullable=True),
+        sa.Column('created_at', sa.DateTime(), nullable=False),
+        sa.Column('updated_at', sa.DateTime(), nullable=False),
+        sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='CASCADE'),
+        sa.PrimaryKeyConstraint('id'),
+    )
+    
+    # Index pour performances
+    op.create_index('ix_export_jobs_user_id', 'export_jobs', ['user_id'])
+    op.create_index('ix_export_jobs_status', 'export_jobs', ['status'])
+
+
+def downgrade() -> None:
+    """Annule la migration."""
+    op.drop_index('ix_export_jobs_status')
+    op.drop_index('ix_export_jobs_user_id')
+    op.drop_table('export_jobs')
+    
+    # Supprimer les enums
+    op.execute('DROP TYPE IF EXISTS exportformat')
+    op.execute('DROP TYPE IF EXISTS exportstatus')
+```
+
+### Commandes Utiles
+
+```bash
+# Appliquer toutes les migrations
+alembic upgrade head
+
+# Revenir en arrière d'une migration
+alembic downgrade -1
+
+# Voir l'état actuel
+alembic current
+
+# Voir l'historique
+alembic history
+```
+
+---
+
+## 🔍 5. Queries Optimisées
+
+### Eager Loading
+
+```python
+from sqlalchemy.orm import selectinload, joinedload
+
+# ✅ BON - Évite le N+1 problem
+async def get_users_with_exports(db: AsyncSession):
+    query = (
+        select(User)
+        .options(selectinload(User.export_jobs))
+    )
+    result = await db.execute(query)
+    return result.scalars().all()
+
+# ❌ MAUVAIS - N+1 queries
+async def get_users_with_exports_bad(db: AsyncSession):
+    users = await db.execute(select(User))
+    for user in users.scalars():
+        # Chaque accès déclenche une query !
+        print(user.export_jobs)
+```
+
+### Pagination
+
+```python
+from sqlalchemy import select, func
+
+async def get_paginated(
+    db: AsyncSession,
+    model,
+    page: int = 1,
+    page_size: int = 20,
+):
+    """Récupère des données paginées."""
+    
+    # Compter le total
+    count_query = select(func.count()).select_from(model)
+    total = (await db.execute(count_query)).scalar()
+    
+    # Récupérer la page
+    offset = (page - 1) * page_size
+    query = (
+        select(model)
+        .offset(offset)
+        .limit(page_size)
+    )
+    items = (await db.execute(query)).scalars().all()
+    
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "pages": (total + page_size - 1) // page_size,
+    }
+```
+
+### Recherche Full-Text
+
+```python
+from sqlalchemy import or_, func
+
+async def search_models(
+    db: AsyncSession,
+    query: str,
+):
+    """Recherche full-text sur les modèles."""
+    
+    search = f"%{query}%"
+    
+    stmt = (
+        select(Model)
+        .where(
+            or_(
+                Model.name.ilike(search),
+                Model.description.ilike(search),
+            )
+        )
+        .order_by(Model.name)
+    )
+    
+    result = await db.execute(stmt)
+    return result.scalars().all()
+```
+
+---
+
+## 🔒 6. Transactions
+
+### Pattern de Transaction
+
+```python
+from sqlalchemy.ext.asyncio import AsyncSession
+
+async def create_export_with_models(
+    db: AsyncSession,
+    user_id: int,
+    model_ids: list[int],
+) -> ExportJob:
+    """Crée un export avec validation transactionnelle."""
+    
+    try:
+        # Vérifier les modèles (dans la même transaction)
+        models = await db.execute(
+            select(Model).where(Model.id.in_(model_ids))
+        )
+        if len(list(models.scalars())) != len(model_ids):
+            raise ValueError("Certains modèles n'existent pas")
+        
+        # Créer le job
+        job = ExportJob(
+            user_id=user_id,
+            model_ids=model_ids,
+        )
+        db.add(job)
+        
+        # Commit explicite
+        await db.commit()
+        await db.refresh(job)
+        
+        return job
+        
+    except Exception as e:
+        # Rollback automatique par le context manager,
+        # mais on peut être explicite
+        await db.rollback()
+        raise
+```
+
+---
+
+## 📊 7. Index et Performance
+
+### Règles d'Indexation
+
+```python
+class ExportJob(BaseModel):
+    __tablename__ = "export_jobs"
+    
+    # Index simple sur les colonnes de filtrage fréquent
+    user_id = Column(Integer, ForeignKey("users.id"), index=True)
+    status = Column(Enum(ExportStatus), index=True)
+    
+    # Index composé pour queries fréquentes
+    __table_args__ = (
+        Index('ix_export_user_status', 'user_id', 'status'),
+        Index('ix_export_created', 'created_at', postgresql_using='btree'),
+    )
+```
+
+### Quand Indexer
+
+| Situation | Action |
+|-----------|--------|
+| Clés étrangères | ✅ Toujours indexer |
+| Colonnes WHERE fréquentes | ✅ Indexer |
+| Colonnes ORDER BY | ✅ Indexer |
+| Colonnes avec haute cardinalité | ✅ Indexer |
+| Petites tables (< 1000 rows) | ❌ Pas nécessaire |
+| Colonnes rarement filtrées | ❌ Éviter |
+
+---
+
+## ✅ Checklist Base de Données
+
+- [ ] Modèles avec timestamps automatiques
+- [ ] Clés étrangères avec `ondelete` approprié
+- [ ] Index sur colonnes de recherche fréquente
+- [ ] Relations avec `back_populates`
+- [ ] Migrations testées (up + down)
+- [ ] Eager loading pour éviter N+1
+- [ ] Transactions pour opérations multiples
+- [ ] Contraintes d'intégrité définies
